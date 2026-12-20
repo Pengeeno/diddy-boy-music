@@ -38,6 +38,7 @@ import {
   savePlaylistDoc,
   saveReleaseDoc,
   saveTrackDoc,
+  updateReleaseCoverWithTracks,
   updateUserLibraryLists,
 } from '../lib/firestoreService';
 import type {
@@ -97,6 +98,7 @@ interface MusicContextValue {
   upsertArtist: (artist: Artist, isNew: boolean) => Promise<void>;
   removeArtist: (artistId: string) => Promise<void>;
   upsertRelease: (release: Release, isNew: boolean) => Promise<void>;
+  updateReleaseCover: (releaseId: string, coverUrl: string) => Promise<void>;
   removeRelease: (releaseId: string) => Promise<void>;
   upsertTrack: (track: Track, isNew: boolean) => Promise<void>;
   removeTrack: (trackId: string) => Promise<void>;
@@ -857,6 +859,35 @@ export function MusicProvider({ children }: { children: ReactNode }) {
     [user, refreshCatalog, notify],
   );
 
+  const updateReleaseCover = useCallback(
+    async (releaseId: string, coverUrl: string) => {
+      if (!user || !user.emailVerified) {
+        throw new Error('Sign in and verify your email to update cover artwork.');
+      }
+      const nextUrl = coverUrl.trim();
+      if (nextUrl.length > 1000) {
+        throw new Error('Image URL must be 1000 characters or fewer.');
+      }
+      const childIds = tracks.filter((t) => t.releaseId === releaseId).map((t) => t.id);
+      await updateReleaseCoverWithTracks(releaseId, nextUrl, childIds);
+      setCloudReleases((prev) =>
+        prev.map((r) => (r.id === releaseId ? { ...r, coverUrl: nextUrl } : r)),
+      );
+      setCloudTracks((prev) =>
+        prev.map((t) => (t.releaseId === releaseId ? { ...t, coverUrl: nextUrl } : t)),
+      );
+      setCurrentTrack((prev) =>
+        prev && prev.releaseId === releaseId ? { ...prev, coverUrl: nextUrl } : prev,
+      );
+      setQueue((prev) =>
+        prev.map((t) => (t.releaseId === releaseId ? { ...t, coverUrl: nextUrl } : t)),
+      );
+      await refreshCatalog();
+      notify('Album cover updated', 'success');
+    },
+    [user, tracks, refreshCatalog, notify],
+  );
+
   const removeRelease = useCallback(
     async (releaseId: string) => {
       if (!user || !user.emailVerified) throw new Error('Sign in required.');
@@ -993,6 +1024,7 @@ export function MusicProvider({ children }: { children: ReactNode }) {
     upsertArtist,
     removeArtist,
     upsertRelease,
+    updateReleaseCover,
     removeRelease,
     upsertTrack,
     removeTrack,

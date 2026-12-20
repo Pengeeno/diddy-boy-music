@@ -395,6 +395,31 @@ export async function reorderTracksBatch(orderedTracks: Track[]): Promise<void> 
   }
 }
 
+export async function updateReleaseCoverWithTracks(
+  releaseId: string,
+  coverUrl: string,
+  trackIds: string[],
+): Promise<void> {
+  const cleanRelId = cleanId(releaseId);
+  const nextCover = clip(coverUrl, 1000);
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'releases', cleanRelId), {
+    coverUrl: nextCover,
+    updatedAt: serverTimestamp(),
+  });
+  trackIds.slice(0, 450).forEach((tid) => {
+    batch.update(doc(db, 'tracks', cleanId(tid)), {
+      coverUrl: nextCover,
+      updatedAt: serverTimestamp(),
+    });
+  });
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `releases/${cleanRelId}`);
+  }
+}
+
 // --- CRUD: Artworks ---
 export async function saveArtworkDoc(artwork: Artwork, ownerId: string, isNew: boolean): Promise<void> {
   const id = cleanId(artwork.id);

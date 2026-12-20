@@ -1,12 +1,26 @@
-import { useEffect } from 'react';
-import { ArrowLeft, Bookmark, Heart, Play, Shuffle } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  Bookmark,
+  Camera,
+  Check,
+  Heart,
+  ImagePlus,
+  Loader2,
+  Play,
+  Shuffle,
+  X,
+} from 'lucide-react';
 import { useMusic } from '../context/MusicContext';
+import { uploadMediaFile } from '../lib/firestoreService';
 import { formatPlays, formatReleaseDate, formatTotalDuration } from '../types/music';
 import { MediaImage } from '../components/MediaImage';
 import { TrackRow } from '../components/TrackRow';
 
 export function ReleasePage({ releaseId }: { releaseId: string }) {
   const {
+    user,
+    canManageItem,
     releases,
     tracks,
     artworks,
@@ -14,12 +28,21 @@ export function ReleasePage({ releaseId }: { releaseId: string }) {
     playRelease,
     toggleFavoriteRelease,
     toggleSavedRelease,
+    updateReleaseCover,
     setLightboxArtwork,
     setContextAccent,
+    notify,
     navigate,
   } = useMusic();
 
   const release = releases.find((r) => r.id === releaseId);
+
+  const [coverModalOpen, setCoverModalOpen] = useState(false);
+  const [coverUrlInput, setCoverUrlInput] = useState('');
+  const [uploadPct, setUploadPct] = useState<number | null>(null);
+  const [savingCover, setSavingCover] = useState(false);
+  const [coverError, setCoverError] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (release?.coverUrl) {
@@ -42,6 +65,7 @@ export function ReleasePage({ releaseId }: { releaseId: string }) {
     );
   }
 
+  const canEditCover = Boolean(user && user.emailVerified && canManageItem(release.ownerId));
   const releaseTracks = tracks
     .filter((t) => t.releaseId === release.id)
     .sort((a, b) => a.trackNumber - b.trackNumber);
@@ -50,6 +74,70 @@ export function ReleasePage({ releaseId }: { releaseId: string }) {
     releaseTracks.reduce((acc, t) => acc + (t.duration || 0), 0) || release.totalDuration;
   const isFav = Boolean(profile?.favoriteReleaseIds.includes(release.id));
   const isSaved = Boolean(profile?.savedReleaseIds.includes(release.id));
+
+  const openCoverModal = () => {
+    setCoverUrlInput(release.coverUrl || '');
+    setCoverError(null);
+    setUploadPct(null);
+    setCoverModalOpen(true);
+  };
+
+  const applyNewCover = async (nextUrl: string) => {
+    const trimmed = nextUrl.trim();
+    if (trimmed && !/^https?:\/\//i.test(trimmed)) {
+      setCoverError('Please enter a valid http:// or https:// image URL.');
+      return;
+    }
+    if (trimmed.length > 1000) {
+      setCoverError('Image URL must be 1000 characters or fewer.');
+      return;
+    }
+    setSavingCover(true);
+    setCoverError(null);
+    try {
+      await updateReleaseCover(release.id, trimmed);
+      setContextAccent(trimmed, release.accentColor);
+      setCoverModalOpen(false);
+    } catch (err) {
+      setCoverError(err instanceof Error ? err.message : 'Could not update album cover.');
+    } finally {
+      setSavingCover(false);
+    }
+  };
+
+  const handleCoverFileSelected = async (file: File | undefined) => {
+    if (!file || !user) return;
+    if (!file.type.startsWith('image/')) {
+      setCoverError('Please choose an image file (JPG, PNG, WebP, etc.).');
+      return;
+    }
+    if (file.size > 20 * 1024 * 1024) {
+      setCoverError('Image must be smaller than 20 MB.');
+      return;
+    }
+    setCoverError(null);
+    setUploadPct(0);
+    setSavingCover(true);
+    try {
+      const uploadedUrl = await uploadMediaFile(file, 'artwork', user.uid, setUploadPct);
+      setCoverUrlInput(uploadedUrl);
+      await updateReleaseCover(release.id, uploadedUrl);
+      setContextAccent(uploadedUrl, release.accentColor);
+      setCoverModalOpen(false);
+    } catch (err) {
+      console.error('Cover upload failed:', err);
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Upload failed. Check Firebase Storage setup and try again.';
+      setCoverError(msg);
+      notify('Could not upload album cover', 'error');
+    } finally {
+      setUploadPct(null);
+      setSavingCover(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
 
   return (
     <div className="space-y-10 pb-8 animate-fade-up">
@@ -64,12 +152,25 @@ export function ReleasePage({ releaseId }: { releaseId: string }) {
 
       {/* Release Hero */}
       <section className="grid grid-cols-1 md:grid-cols-[280px_1fr] lg:grid-cols-[320px_1fr] gap-8 items-end">
-        <div className="w-full max-w-[320px] aspect-square rounded-2xl overflow-hidden bg-[#141418] shadow-[0_28px_75px_rgba(0,0,0,0.65)]">
+        <div className="group relative w-full max-w-[320px] aspect-square rounded-2xl overflow-hidden bg-[#141418] shadow-[0_28px_75px_rgba(0,0,0,0.65)]">
           <MediaImage
             src={release.coverUrl}
             alt={release.title}
             accentColor={release.accentColor}
           />
+          {canEditCover && (
+            <button
+              type="button"
+              onClick={openCoverModal}
+              className="absolute inset-0 bg-black/55 backdrop-blur-[2px] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity flex flex-col items-center justify-center gap-2 text-white"
+              aria-label="Change album cover"
+            >
+              <span className="w-11 h-11 rounded-full bg-white/15 border border-white/25 flex items-center justify-center">
+                <Camera className="w-5 h-5" />
+              </span>
+              <span className="text-xs font-semibold tracking-wide">Change cover</span>
+            </button>
+          )}
         </div>
 
         <div className="space-y-4">
@@ -170,6 +271,17 @@ export function ReleasePage({ releaseId }: { releaseId: string }) {
               <Bookmark className="w-3.5 h-3.5" fill={isSaved ? 'currentColor' : 'none'} />
               <span>{isSaved ? 'Saved' : 'Save to library'}</span>
             </button>
+
+            {canEditCover && (
+              <button
+                type="button"
+                onClick={openCoverModal}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg border border-white/[0.08] text-xs font-medium text-[#A1A1AA] hover:text-[#F4F3EF] hover:bg-white/[0.05] transition-colors"
+              >
+                <Camera className="w-3.5 h-3.5" />
+                <span>Change cover</span>
+              </button>
+            )}
           </div>
         </div>
       </section>
@@ -237,6 +349,160 @@ export function ReleasePage({ releaseId }: { releaseId: string }) {
             ))}
           </div>
         </section>
+      )}
+
+      {/* Change Cover Modal */}
+      {coverModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Change album cover"
+          onClick={() => {
+            if (!savingCover) setCoverModalOpen(false);
+          }}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-[#111115] border border-white/[0.1] p-6 space-y-5 shadow-2xl animate-fade-up"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h2 className="font-display text-xl font-bold text-[#F4F3EF]">Change cover</h2>
+                <p className="text-xs text-[#A1A1AA] mt-0.5">
+                  Updates the artwork for “{release.title}” and all its tracks.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={savingCover}
+                onClick={() => setCoverModalOpen(false)}
+                className="p-1.5 rounded-lg text-[#71717A] hover:text-[#F4F3EF] hover:bg-white/[0.06] disabled:opacity-40"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex items-center gap-4">
+              <div className="w-24 h-24 rounded-xl overflow-hidden bg-[#17171C] border border-white/[0.08] shrink-0">
+                <MediaImage
+                  src={coverUrlInput.trim() || release.coverUrl}
+                  alt={release.title}
+                  accentColor={release.accentColor}
+                  fallbackLabel={release.title}
+                />
+              </div>
+              <div className="space-y-2 flex-1 min-w-0">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => void handleCoverFileSelected(e.target.files?.[0])}
+                />
+                <button
+                  type="button"
+                  disabled={savingCover}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-xs font-semibold bg-[var(--accent)] text-[#09090B] hover:opacity-90 disabled:opacity-50 transition-opacity"
+                >
+                  {uploadPct !== null ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Uploading {uploadPct}%</span>
+                    </>
+                  ) : (
+                    <>
+                      <ImagePlus className="w-3.5 h-3.5" />
+                      <span>Upload new image</span>
+                    </>
+                  )}
+                </button>
+                <p className="text-[11px] text-[#71717A]">JPG, PNG, or WebP · Max 20 MB</p>
+              </div>
+            </div>
+
+            {uploadPct !== null && (
+              <div className="w-full h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
+                <div
+                  className="h-full transition-all duration-150"
+                  style={{ width: `${uploadPct}%`, backgroundColor: 'var(--accent)' }}
+                />
+              </div>
+            )}
+
+            <div className="flex items-center gap-3 text-[11px] text-[#71717A]">
+              <span className="h-px flex-1 bg-white/[0.08]" />
+              <span>or paste image URL</span>
+              <span className="h-px flex-1 bg-white/[0.08]" />
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void applyNewCover(coverUrlInput);
+              }}
+              className="space-y-4"
+            >
+              <input
+                type="text"
+                value={coverUrlInput}
+                onChange={(e) => {
+                  setCoverUrlInput(e.target.value);
+                  if (coverError) setCoverError(null);
+                }}
+                placeholder="https://..."
+                disabled={savingCover}
+                className="w-full px-3 py-2.5 rounded-lg bg-[#09090B] border border-white/[0.1] text-sm text-[#F4F3EF] placeholder:text-[#71717A] focus:outline-none focus:border-[var(--accent)] disabled:opacity-50"
+              />
+
+              {coverError && (
+                <p className="text-xs text-red-400 bg-red-500/10 border border-red-500/20 rounded-lg px-3 py-2">
+                  {coverError}
+                </p>
+              )}
+
+              <div className="flex items-center justify-between gap-2 pt-1">
+                {release.coverUrl ? (
+                  <button
+                    type="button"
+                    disabled={savingCover}
+                    onClick={() => void applyNewCover('')}
+                    className="text-xs text-[#71717A] hover:text-red-400 transition-colors disabled:opacity-40"
+                  >
+                    Remove cover
+                  </button>
+                ) : (
+                  <span />
+                )}
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={savingCover}
+                    onClick={() => setCoverModalOpen(false)}
+                    className="px-3.5 py-2 rounded-lg text-xs font-medium text-[#A1A1AA] hover:text-[#F4F3EF] disabled:opacity-40"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingCover}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-[#F4F3EF] text-[#09090B] hover:bg-white disabled:opacity-50 transition-colors"
+                  >
+                    {savingCover && uploadPct === null ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Check className="w-3.5 h-3.5" />
+                    )}
+                    <span>Save cover</span>
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
     </div>
   );
