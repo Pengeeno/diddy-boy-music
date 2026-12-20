@@ -78,6 +78,10 @@ export function AdminPage() {
   const [relDesc, setRelDesc] = useState('');
   const [relCredits, setRelCredits] = useState('');
   const [relStatus, setRelStatus] = useState<PublishStatus>('published');
+  const [relQueuedAudioFiles, setRelQueuedAudioFiles] = useState<
+    { id: string; file: File; title: string; duration: number }[]
+  >([]);
+  const [submittingRelease, setSubmittingRelease] = useState(false);
 
   // Track Quick Add
   const [trackTitle, setTrackTitle] = useState('');
@@ -266,6 +270,7 @@ export function AdminPage() {
     setRelDesc('');
     setRelCredits('');
     setRelStatus('published');
+    setRelQueuedAudioFiles([]);
     setRelFormOpen(true);
   };
 
@@ -281,11 +286,28 @@ export function AdminPage() {
     setRelDesc(r.description);
     setRelCredits(r.credits);
     setRelStatus(r.status);
+    setRelQueuedAudioFiles([]);
     setRelFormOpen(true);
+  };
+
+  const handleQueueReleaseAudio = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const additions: { id: string; file: File; title: string; duration: number }[] = [];
+    for (const file of Array.from(files)) {
+      const duration = await detectAudioDuration(file);
+      additions.push({
+        id: safeId('q'),
+        file,
+        title: cleanTrackTitleFromFile(file.name) || file.name,
+        duration,
+      });
+    }
+    setRelQueuedAudioFiles((prev) => [...prev, ...additions]);
   };
 
   const submitRelease = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingRelease) return;
     const artist = artists.find((a) => a.id === relArtistId) || myArtists[0];
     if (!artist) {
       notify('Create an artist profile first under the Artists tab.', 'error');
@@ -293,30 +315,99 @@ export function AdminPage() {
       setArtFormOpen(true);
       return;
     }
-    const id = relEditing?.id || safeId(slugify(relTitle));
-    const payload: Release = {
-      id,
-      ownerId: relEditing?.ownerId || user.uid,
-      title: relTitle.trim(),
-      artistId: artist.id,
-      artistName: artist.name,
-      featuredArtists: relFeatured.split(',').map((s) => s.trim()).filter(Boolean),
-      type: relType,
-      releaseDate: relDate,
-      coverUrl: relCoverUrl.trim(),
-      accentColor: relAccent || '#D49B4B',
-      description: relDesc.trim(),
-      credits: relCredits.trim(),
-      status: relStatus,
-      isSample: false,
-      featured: relEditing?.featured ?? true,
-      totalDuration: relEditing?.totalDuration ?? 0,
-      trackCount: relEditing?.trackCount ?? 0,
-      playCount: relEditing?.playCount ?? 0,
-    };
-    await upsertRelease(payload, !relEditing);
-    setEditingReleaseId(payload.id);
-    setRelFormOpen(false);
+    setSubmittingRelease(true);
+    try {
+      const id = relEditing?.id || safeId(slugify(relTitle));
+      const payload: Release = {
+        id,
+        ownerId: relEditing?.ownerId || user.uid,
+        title: relTitle.trim(),
+        artistId: artist.id,
+        artistName: artist.name,
+        featuredArtists: relFeatured.split(',').map((s) => s.trim()).filter(Boolean),
+        type: relType,
+        releaseDate: relDate,
+        coverUrl: relCoverUrl.trim(),
+        accentColor: relAccent || '#D49B4B',
+        description: relDesc.trim(),
+        credits: relCredits.trim(),
+        status: relStatus,
+        isSample: false,
+        featured: relEditing?.featured ?? true,
+        totalDuration: relEditing?.totalDuration ?? 0,
+        trackCount: relEditing?.trackCount ?? 0,
+        playCount: relEditing?.playCount ?? 0,
+      };
+      await upsertRelease(payload, !relEditing);
+
+      if (relQueuedAudioFiles.length > 0) {
+        const existingTracksForRel = relEditing
+          ? tracks.filter((t) => t.releaseId === relEditing.id)
+          : [];
+        let nextNumber = existingTracksForRel.length + 1;
+        let addedDuration = 0;
+        let addedCount = 0;
+
+        for (const item of relQueuedAudioFiles) {
+          setUploadLabel(`Uploading ${item.file.name}...`);
+          setUploadPct(0);
+          try {
+            const audioUrl = await uploadMediaFile(item.file, 'audio', user.uid, setUploadPct);
+            const dur = item.duration > 0 ? item.duration : 180;
+            await upsertTrack(
+              {
+                id: safeId('trk'),
+                ownerId: user.uid,
+                title: item.title.trim() || `Track ${nextNumber}`,
+                releaseId: payload.id,
+                releaseTitle: payload.title,
+                artistId: payload.artistId,
+                artistName: payload.artistName,
+                featuredArtists: payload.featuredArtists,
+                trackNumber: nextNumber,
+                duration: dur,
+                audioUrl,
+                sampleSynthPreset: '',
+                coverUrl: payload.coverUrl,
+                accentColor: payload.accentColor,
+                credits: payload.credits,
+                bpm: 0,
+                status: payload.status,
+                isSample: false,
+                playCount: 0,
+              },
+              true,
+            );
+            nextNumber += 1;
+            addedCount += 1;
+            addedDuration += dur;
+          } catch (err) {
+            console.error('Upload failed:', err);
+            notify(`${item.file.name}: ${describeStorageError(err)}`, 'error');
+          }
+        }
+
+        if (addedCount > 0) {
+          await upsertRelease(
+            {
+              ...payload,
+              trackCount: existingTracksForRel.length + addedCount,
+              totalDuration:
+                existingTracksForRel.reduce((sum, t) => sum + (t.duration || 0), 0) + addedDuration,
+            },
+            false,
+          );
+        }
+        setUploadPct(null);
+        setUploadLabel('');
+      }
+
+      setRelQueuedAudioFiles([]);
+      setEditingReleaseId(payload.id);
+      setRelFormOpen(false);
+    } finally {
+      setSubmittingRelease(false);
+    }
   };
 
   const submitTrack = async (e: React.FormEvent) => {
@@ -660,18 +751,99 @@ export function AdminPage() {
                 />
               </label>
 
+              {/* Inline Audio Track Picker inside Create / Edit Release */}
+              <div className="space-y-3 pt-2 border-t border-white/[0.06]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-medium text-[#F4F3EF]">Audio Tracks</p>
+                    <p className="text-[11px] text-[#71717A]">
+                      Select one or more MP3, WAV, M4A, or FLAC files to upload with this release
+                    </p>
+                  </div>
+                  <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-white/[0.08] hover:bg-white/[0.14] text-[#F4F3EF] cursor-pointer whitespace-nowrap">
+                    <Upload className="w-3.5 h-3.5 text-[var(--accent)]" />
+                    <span>Add audio files</span>
+                    <input
+                      type="file"
+                      multiple
+                      accept=".mp3,.wav,.m4a,.flac,audio/*"
+                      className="hidden"
+                      onChange={(e) => {
+                        void handleQueueReleaseAudio(e.target.files);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                </div>
+
+                {relQueuedAudioFiles.length > 0 && (
+                  <div className="space-y-1.5">
+                    {relQueuedAudioFiles.map((item, idx) => (
+                      <div
+                        key={item.id}
+                        className="flex items-center gap-2.5 px-3 py-2 rounded-lg bg-[#09090B] border border-white/[0.08] text-xs"
+                      >
+                        <span className="font-mono-tabular text-[#71717A] w-5 shrink-0">
+                          {idx + 1}
+                        </span>
+                        <input
+                          value={item.title}
+                          onChange={(e) =>
+                            setRelQueuedAudioFiles((prev) =>
+                              prev.map((q) =>
+                                q.id === item.id ? { ...q, title: e.target.value } : q,
+                              ),
+                            )
+                          }
+                          aria-label={`Track ${idx + 1} title`}
+                          className="flex-1 min-w-0 bg-transparent text-[#F4F3EF] focus:outline-none border-b border-transparent focus:border-[var(--accent)]"
+                        />
+                        <span className="font-mono-tabular text-[#71717A] shrink-0">
+                          {item.duration > 0 ? formatDuration(item.duration) : '—'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setRelQueuedAudioFiles((prev) => prev.filter((q) => q.id !== item.id))
+                          }
+                          className="p-1 text-[#71717A] hover:text-red-400"
+                          aria-label={`Remove ${item.title}`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               <div className="flex items-center gap-2 pt-1">
                 <button
                   type="submit"
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-[var(--accent)] text-[#09090B]"
+                  disabled={submittingRelease}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-[var(--accent)] text-[#09090B] disabled:opacity-50"
                 >
                   <Check className="w-3.5 h-3.5" />
-                  <span>{relEditing ? 'Save changes' : 'Create release'}</span>
+                  <span>
+                    {submittingRelease
+                      ? 'Saving & uploading...'
+                      : relEditing
+                        ? relQueuedAudioFiles.length > 0
+                          ? `Save & upload ${relQueuedAudioFiles.length}`
+                          : 'Save changes'
+                        : relQueuedAudioFiles.length > 0
+                          ? `Create & upload ${relQueuedAudioFiles.length}`
+                          : 'Create release'}
+                  </span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => setRelFormOpen(false)}
-                  className="px-4 py-2 rounded-lg text-xs text-[#A1A1AA] hover:text-white"
+                  disabled={submittingRelease}
+                  onClick={() => {
+                    setRelQueuedAudioFiles([]);
+                    setRelFormOpen(false);
+                  }}
+                  className="px-4 py-2 rounded-lg text-xs text-[#A1A1AA] hover:text-white disabled:opacity-40"
                 >
                   Cancel
                 </button>
