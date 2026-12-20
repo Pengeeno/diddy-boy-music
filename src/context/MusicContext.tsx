@@ -905,14 +905,84 @@ export function MusicProvider({ children }: { children: ReactNode }) {
     [user, refreshCatalog, notify],
   );
 
+  const syncCoverArtwork = useCallback(
+    async (params: {
+      artworkId: string;
+      ownerId: string;
+      title: string;
+      category: Artwork['category'];
+      imageUrl: string;
+      artistId: string;
+      artistName: string;
+      releaseId: string;
+      releaseTitle: string;
+      description: string;
+      status: Artwork['status'];
+    }) => {
+      if (!user || !user.emailVerified) return;
+      const cleanArtId = params.artworkId.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
+      const url = params.imageUrl.trim();
+      const exists = artworks.some((a) => a.id === cleanArtId);
+
+      if (!url) {
+        if (exists) {
+          try {
+            await deleteArtworkDoc(cleanArtId);
+          } catch (err) {
+            console.warn('Could not remove old auto-synced artwork:', err);
+          }
+        }
+        return;
+      }
+
+      if (url.length > 1500) return;
+
+      const artDoc: Artwork = {
+        id: cleanArtId,
+        ownerId: params.ownerId,
+        title: params.title.slice(0, 160) || 'Cover Artwork',
+        category: params.category,
+        imageUrl: url,
+        artistId: params.artistId,
+        artistName: params.artistName,
+        releaseId: params.releaseId,
+        releaseTitle: params.releaseTitle,
+        description: params.description.slice(0, 1000),
+        status: params.status,
+        isSample: false,
+      };
+
+      try {
+        await saveArtworkDoc(artDoc, params.ownerId, !exists);
+      } catch (err) {
+        console.warn('Could not auto-sync artwork to gallery:', err);
+      }
+    },
+    [user, artworks],
+  );
+
   const upsertRelease = useCallback(
     async (release: Release, isNew: boolean) => {
       if (!user || !user.emailVerified) throw new Error('Sign in with Google to upload music.');
-      await saveReleaseDoc(release, release.ownerId || user.uid, isNew);
+      const ownerId = release.ownerId || user.uid;
+      await saveReleaseDoc(release, ownerId, isNew);
+      await syncCoverArtwork({
+        artworkId: `rel-cover-${release.id}`,
+        ownerId,
+        title: release.title,
+        category: release.type === 'single' ? 'single-cover' : 'album-cover',
+        imageUrl: release.coverUrl,
+        artistId: release.artistId,
+        artistName: release.artistName,
+        releaseId: release.id,
+        releaseTitle: release.title,
+        description: `Cover artwork for "${release.title}"`,
+        status: release.status,
+      });
       await refreshCatalog();
       notify(isNew ? `Created "${release.title}"` : `Updated "${release.title}"`, 'success');
     },
-    [user, refreshCatalog, notify],
+    [user, syncCoverArtwork, refreshCatalog, notify],
   );
 
   const updateReleaseCover = useCallback(
@@ -926,6 +996,22 @@ export function MusicProvider({ children }: { children: ReactNode }) {
       }
       const childIds = tracks.filter((t) => t.releaseId === releaseId).map((t) => t.id);
       await updateReleaseCoverWithTracks(releaseId, nextUrl, childIds);
+      const targetRelease = releases.find((r) => r.id === releaseId);
+      if (targetRelease) {
+        await syncCoverArtwork({
+          artworkId: `rel-cover-${targetRelease.id}`,
+          ownerId: targetRelease.ownerId || user.uid,
+          title: targetRelease.title,
+          category: targetRelease.type === 'single' ? 'single-cover' : 'album-cover',
+          imageUrl: nextUrl,
+          artistId: targetRelease.artistId,
+          artistName: targetRelease.artistName,
+          releaseId: targetRelease.id,
+          releaseTitle: targetRelease.title,
+          description: `Cover artwork for "${targetRelease.title}"`,
+          status: targetRelease.status,
+        });
+      }
       setCloudReleases((prev) =>
         prev.map((r) => (r.id === releaseId ? { ...r, coverUrl: nextUrl } : r)),
       );
@@ -941,7 +1027,7 @@ export function MusicProvider({ children }: { children: ReactNode }) {
       await refreshCatalog();
       notify('Album cover updated', 'success');
     },
-    [user, tracks, refreshCatalog, notify],
+    [user, tracks, releases, syncCoverArtwork, refreshCatalog, notify],
   );
 
   const removeRelease = useCallback(
@@ -949,6 +1035,14 @@ export function MusicProvider({ children }: { children: ReactNode }) {
       if (!user || !user.emailVerified) throw new Error('Sign in required.');
       const childIds = tracks.filter((t) => t.releaseId === releaseId).map((t) => t.id);
       await deleteReleaseWithTracks(releaseId, childIds);
+      const autoArtId = `rel-cover-${releaseId}`.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
+      if (artworks.some((a) => a.id === autoArtId)) {
+        try {
+          await deleteArtworkDoc(autoArtId);
+        } catch (err) {
+          console.warn('Could not delete auto-synced release artwork:', err);
+        }
+      }
       if (currentTrack?.releaseId === releaseId) {
         audioEngine.pause();
         setIsPlaying(false);
@@ -957,13 +1051,14 @@ export function MusicProvider({ children }: { children: ReactNode }) {
       await refreshCatalog();
       notify('Release deleted', 'info');
     },
-    [user, tracks, currentTrack, refreshCatalog, notify],
+    [user, tracks, artworks, currentTrack, refreshCatalog, notify],
   );
 
   const upsertTrack = useCallback(
     async (track: Track, isNew: boolean) => {
       if (!user || !user.emailVerified) throw new Error('Sign in with Google to upload tracks.');
-      await saveTrackDoc(track, track.ownerId || user.uid, isNew);
+      const ownerId = track.ownerId || user.uid;
+      await saveTrackDoc(track, ownerId, isNew);
       const rel = releases.find((r) => r.id === track.releaseId);
       if (rel) {
         const siblingTracks = tracks.filter((t) => t.releaseId === rel.id && t.id !== track.id);
@@ -978,10 +1073,42 @@ export function MusicProvider({ children }: { children: ReactNode }) {
           false,
         );
       }
+      if (track.coverUrl.trim()) {
+        const matchesReleaseCover = Boolean(rel && rel.coverUrl.trim() === track.coverUrl.trim());
+        if (!matchesReleaseCover) {
+          await syncCoverArtwork({
+            artworkId: `trk-cover-${track.id}`,
+            ownerId,
+            title: track.title,
+            category: rel?.type === 'single' ? 'single-cover' : 'album-cover',
+            imageUrl: track.coverUrl,
+            artistId: track.artistId,
+            artistName: track.artistName,
+            releaseId: track.releaseId,
+            releaseTitle: track.releaseTitle,
+            description: `Artwork for "${track.title}"`,
+            status: track.status,
+          });
+        } else if (rel) {
+          await syncCoverArtwork({
+            artworkId: `rel-cover-${rel.id}`,
+            ownerId: rel.ownerId || ownerId,
+            title: rel.title,
+            category: rel.type === 'single' ? 'single-cover' : 'album-cover',
+            imageUrl: rel.coverUrl,
+            artistId: rel.artistId,
+            artistName: rel.artistName,
+            releaseId: rel.id,
+            releaseTitle: rel.title,
+            description: `Cover artwork for "${rel.title}"`,
+            status: rel.status,
+          });
+        }
+      }
       await refreshCatalog();
       notify(isNew ? `Added "${track.title}"` : `Updated "${track.title}"`, 'success');
     },
-    [user, releases, tracks, refreshCatalog, notify],
+    [user, releases, tracks, syncCoverArtwork, refreshCatalog, notify],
   );
 
   const removeTrack = useCallback(
