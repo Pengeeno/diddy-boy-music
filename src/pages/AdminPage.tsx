@@ -34,7 +34,9 @@ export function AdminPage() {
   const {
     user,
     canManageItem,
-    signIn,
+    openAuthModal,
+    resendVerificationEmail,
+    refreshAuthUser,
     artists,
     releases,
     tracks,
@@ -119,25 +121,52 @@ export function AdminPage() {
             Create an artist profile, upload MP3, WAV, M4A, or FLAC tracks with cover artwork, reorder songs, and publish releases to your cloud library.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => void signIn()}
-          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-semibold bg-[#F4F3EF] text-[#09090B] hover:bg-white transition-colors"
-        >
-          <LogIn className="w-4 h-4" />
-          <span>Sign in with Google</span>
-        </button>
+        <div className="flex flex-wrap items-center justify-center gap-3">
+          <button
+            type="button"
+            onClick={() => openAuthModal('signin')}
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-semibold bg-[#F4F3EF] text-[#09090B] hover:bg-white transition-colors"
+          >
+            <LogIn className="w-4 h-4" />
+            <span>Sign in</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => openAuthModal('signup')}
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-semibold bg-[var(--accent)] text-[#09090B] hover:opacity-90 transition-opacity"
+          >
+            <span>Sign up</span>
+          </button>
+        </div>
       </div>
     );
   }
 
   if (!user.emailVerified) {
     return (
-      <div className="max-w-lg mx-auto py-20 px-4 text-center space-y-4">
-        <h1 className="font-display text-2xl font-bold text-[#F4F3EF]">Verify your email</h1>
-        <p className="text-sm text-[#A1A1AA]">
-          Please verify your account email ({user.email}) before uploading music and artwork.
+      <div className="max-w-lg mx-auto py-20 px-4 text-center space-y-5 animate-fade-up">
+        <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#F4F3EF]">
+          Verify your email
+        </h1>
+        <p className="text-sm text-[#A1A1AA] leading-relaxed">
+          We sent a verification link to <span className="text-[#F4F3EF] font-medium">{user.email}</span>. Click the link in your inbox, then refresh your status below to unlock music uploads.
         </p>
+        <div className="flex flex-wrap items-center justify-center gap-3">
+          <button
+            type="button"
+            onClick={() => void refreshAuthUser()}
+            className="px-4 py-2.5 rounded-lg text-sm font-semibold bg-[var(--accent)] text-[#09090B]"
+          >
+            I’ve verified — refresh
+          </button>
+          <button
+            type="button"
+            onClick={() => void resendVerificationEmail()}
+            className="px-4 py-2.5 rounded-lg text-sm font-medium bg-white/[0.06] text-[#F4F3EF] hover:bg-white/[0.1]"
+          >
+            Resend email
+          </button>
+        </div>
       </div>
     );
   }

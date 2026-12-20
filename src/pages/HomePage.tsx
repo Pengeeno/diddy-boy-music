@@ -8,7 +8,7 @@ import { TrackRow } from '../components/TrackRow';
 export function HomePage() {
   const {
     user,
-    signIn,
+    openAuthModal,
     artists,
     releases,
     tracks,
@@ -70,12 +70,19 @@ export function HomePage() {
               <>
                 <button
                   type="button"
-                  onClick={() => void signIn()}
+                  onClick={() => openAuthModal('signin')}
                   className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-semibold transition-transform hover:scale-[1.02]"
                   style={{ backgroundColor: 'var(--accent)', color: '#09090B' }}
                 >
                   <LogIn className="w-4 h-4" />
-                  <span>Sign in to upload</span>
+                  <span>Sign in</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openAuthModal('signup')}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-semibold bg-[#F4F3EF] text-[#09090B] hover:bg-white transition-colors"
+                >
+                  <span>Sign up</span>
                 </button>
                 <button
                   type="button"

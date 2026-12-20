@@ -8,7 +8,16 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  createUserWithEmailAndPassword,
+  onAuthStateChanged,
+  sendEmailVerification,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  updateProfile,
+  type User,
+} from 'firebase/auth';
 import { AUDIO_PRESETS, audioEngine, DEFAULT_EFFECTS } from '../lib/audioEngine';
 import { applyAccentCss, extractAccentColor } from '../lib/colorExtractor';
 import { ADMIN_EMAIL, auth, googleProvider, testConnection } from '../lib/firebase';
@@ -62,7 +71,17 @@ interface MusicContextValue {
   authReady: boolean;
   isAdmin: boolean;
   canManageItem: (ownerId?: string) => boolean;
+  authModalOpen: boolean;
+  authModalMode: 'signin' | 'signup';
+  setAuthModalMode: (mode: 'signin' | 'signup') => void;
+  openAuthModal: (mode?: 'signin' | 'signup') => void;
+  closeAuthModal: () => void;
   signIn: () => Promise<void>;
+  signInWithGoogle: () => Promise<void>;
+  signInWithEmail: (email: string, password: string) => Promise<void>;
+  signUpWithEmail: (name: string, email: string, password: string) => Promise<void>;
+  resendVerificationEmail: () => Promise<void>;
+  refreshAuthUser: () => Promise<void>;
   signOutUser: () => Promise<void>;
 
   // Catalog (clean empty start — populated strictly from Firestore uploads)
@@ -175,6 +194,8 @@ export function MusicProvider({ children }: { children: ReactNode }) {
   const [route, setRoute] = useState<AppRoute>({ view: 'home' });
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalMode, setAuthModalMode] = useState<'signin' | 'signup'>('signin');
 
   const [cloudArtists, setCloudArtists] = useState<Artist[]>([]);
   const [cloudReleases, setCloudReleases] = useState<Release[]>([]);
@@ -382,15 +403,67 @@ export function MusicProvider({ children }: { children: ReactNode }) {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
+  const openAuthModal = useCallback((mode: 'signin' | 'signup' = 'signin') => {
+    setAuthModalMode(mode);
+    setAuthModalOpen(true);
+  }, []);
+
+  const closeAuthModal = useCallback(() => {
+    setAuthModalOpen(false);
+  }, []);
+
   const signIn = useCallback(async () => {
-    try {
-      await signInWithPopup(auth, googleProvider);
-      notify('Signed in successfully', 'success');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Sign-in cancelled.';
-      notify(msg.includes('popup-closed') ? 'Sign-in cancelled.' : 'Could not sign in with Google.', 'error');
-    }
+    openAuthModal('signin');
+  }, [openAuthModal]);
+
+  const signInWithGoogle = useCallback(async () => {
+    await signInWithPopup(auth, googleProvider);
+    notify('Signed in successfully', 'success');
   }, [notify]);
+
+  const signInWithEmail = useCallback(
+    async (email: string, password: string) => {
+      await signInWithEmailAndPassword(auth, email, password);
+      notify('Signed in successfully', 'success');
+    },
+    [notify],
+  );
+
+  const signUpWithEmail = useCallback(
+    async (name: string, email: string, password: string) => {
+      const cred = await createUserWithEmailAndPassword(auth, email, password);
+      if (name) {
+        await updateProfile(cred.user, { displayName: name });
+      }
+      try {
+        await sendEmailVerification(cred.user);
+      } catch (err) {
+        console.warn('Could not send verification email:', err);
+      }
+      setUser(auth.currentUser);
+      notify('Account created — check your email to verify', 'success');
+    },
+    [notify],
+  );
+
+  const resendVerificationEmail = useCallback(async () => {
+    if (!auth.currentUser) return;
+    await sendEmailVerification(auth.currentUser);
+    notify('Verification email sent', 'success');
+  }, [notify]);
+
+  const refreshAuthUser = useCallback(async () => {
+    if (!auth.currentUser) return;
+    await auth.currentUser.reload();
+    setUser(auth.currentUser);
+    await refreshCatalog();
+    notify(
+      auth.currentUser.emailVerified
+        ? 'Email verified — uploads unlocked'
+        : 'Still waiting for email verification',
+      auth.currentUser.emailVerified ? 'success' : 'info',
+    );
+  }, [refreshCatalog, notify]);
 
   const signOutUser = useCallback(async () => {
     await signOut(auth);
@@ -898,7 +971,17 @@ export function MusicProvider({ children }: { children: ReactNode }) {
     authReady,
     isAdmin,
     canManageItem,
+    authModalOpen,
+    authModalMode,
+    setAuthModalMode,
+    openAuthModal,
+    closeAuthModal,
     signIn,
+    signInWithGoogle,
+    signInWithEmail,
+    signUpWithEmail,
+    resendVerificationEmail,
+    refreshAuthUser,
     signOutUser,
     artists,
     releases,

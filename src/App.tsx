@@ -1,5 +1,6 @@
 import { ArtworkLightbox } from './components/ArtworkLightbox';
 import { AudioEffectsDrawer } from './components/AudioEffectsDrawer';
+import { AuthModal } from './components/AuthModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { NowPlayingModal } from './components/NowPlayingModal';
 import { PlayerBar } from './components/PlayerBar';
@@ -82,6 +83,7 @@ function AppShell() {
       <QueueDrawer />
       <NowPlayingModal />
       <ArtworkLightbox />
+      <AuthModal />
       <ToastContainer />
     </div>
   );

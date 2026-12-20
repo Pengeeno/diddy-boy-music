@@ -17,7 +17,7 @@ import type { AppRoute } from '../types/music';
 import { MediaImage } from './MediaImage';
 
 export function Sidebar() {
-  const { route, navigate, artists, user, isAdmin, signIn, signOutUser } = useMusic();
+  const { route, navigate, artists, user, isAdmin, openAuthModal, signOutUser } = useMusic();
   const [mobileOpen, setMobileOpen] = useState(false);
 
   const go = (next: AppRoute) => {
@@ -210,14 +210,29 @@ export function Sidebar() {
             </button>
           </div>
         ) : (
-          <button
-            type="button"
-            onClick={() => void signIn()}
-            className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg text-sm font-medium bg-[#F4F3EF] text-[#09090B] hover:bg-white transition-colors whitespace-nowrap"
-          >
-            <LogIn className="w-4 h-4" />
-            <span>Sign in</span>
-          </button>
+          <div className="space-y-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setMobileOpen(false);
+                openAuthModal('signin');
+              }}
+              className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg text-sm font-semibold bg-[#F4F3EF] text-[#09090B] hover:bg-white transition-colors whitespace-nowrap"
+            >
+              <LogIn className="w-4 h-4" />
+              <span>Sign in</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileOpen(false);
+                openAuthModal('signup');
+              }}
+              className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-xs font-medium bg-white/[0.06] text-[#F4F3EF] hover:bg-white/[0.1] border border-white/[0.08] transition-colors whitespace-nowrap"
+            >
+              <span>Sign up</span>
+            </button>
+          </div>
         )}
       </div>
     </div>
