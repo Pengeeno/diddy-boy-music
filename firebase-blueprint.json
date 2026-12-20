@@ -1,0 +1,185 @@
+{
+  "entities": {
+    "Artist": {
+      "title": "Artist",
+      "description": "An original music artist profile featured on the platform.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "slug": { "type": "string", "minLength": 1, "maxLength": 120, "pattern": "^[a-z0-9\\-]+$" },
+        "bio": { "type": "string", "minLength": 0, "maxLength": 2000 },
+        "origin": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "avatarUrl": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "bannerUrl": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "accentColor": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "featured": { "type": "boolean" },
+        "totalPlays": { "type": "number" },
+        "monthlyListeners": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "slug", "bio", "origin", "avatarUrl", "bannerUrl", "accentColor", "featured", "totalPlays", "monthlyListeners", "createdAt", "updatedAt"]
+    },
+    "Release": {
+      "title": "Release",
+      "description": "An album, single, or EP release on the platform.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "artistId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "artistName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "featuredArtists": { "type": "array" },
+        "type": { "type": "string", "enum": ["album", "single", "ep"] },
+        "releaseDate": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "coverUrl": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "accentColor": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "description": { "type": "string", "minLength": 0, "maxLength": 2000 },
+        "credits": { "type": "string", "minLength": 0, "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["published", "draft"] },
+        "isSample": { "type": "boolean" },
+        "featured": { "type": "boolean" },
+        "totalDuration": { "type": "number" },
+        "trackCount": { "type": "number" },
+        "playCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "title", "artistId", "artistName", "featuredArtists", "type", "releaseDate", "coverUrl", "accentColor", "description", "credits", "status", "isSample", "featured", "totalDuration", "trackCount", "playCount", "createdAt", "updatedAt"]
+    },
+    "Track": {
+      "title": "Track",
+      "description": "An individual playable audio track belonging to a release.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "releaseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "releaseTitle": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "artistId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "artistName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "featuredArtists": { "type": "array" },
+        "trackNumber": { "type": "number" },
+        "duration": { "type": "number" },
+        "audioUrl": { "type": "string", "minLength": 0, "maxLength": 1500 },
+        "sampleSynthPreset": { "type": "string", "minLength": 0, "maxLength": 64 },
+        "coverUrl": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "accentColor": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "credits": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "bpm": { "type": "number" },
+        "status": { "type": "string", "enum": ["published", "draft"] },
+        "isSample": { "type": "boolean" },
+        "playCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "title", "releaseId", "releaseTitle", "artistId", "artistName", "featuredArtists", "trackNumber", "duration", "audioUrl", "sampleSynthPreset", "coverUrl", "accentColor", "credits", "bpm", "status", "isSample", "playCount", "createdAt", "updatedAt"]
+    },
+    "Artwork": {
+      "title": "Artwork",
+      "description": "A visual artwork item such as a cover, back cover, poster, CD art, or unreleased concept.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "category": { "type": "string", "enum": ["album-cover", "single-cover", "alternative-cover", "cd-artwork", "poster", "unreleased"] },
+        "imageUrl": { "type": "string", "minLength": 1, "maxLength": 1500 },
+        "artistId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "artistName": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "releaseId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "releaseTitle": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "description": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["published", "draft"] },
+        "isSample": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "title", "category", "imageUrl", "artistId", "artistName", "releaseId", "releaseTitle", "description", "status", "isSample", "createdAt", "updatedAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private listener profile storing email, favorites, and saved releases.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "displayName": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "photoURL": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "favoriteTrackIds": { "type": "array" },
+        "favoriteReleaseIds": { "type": "array" },
+        "savedReleaseIds": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "photoURL", "favoriteTrackIds", "favoriteReleaseIds", "savedReleaseIds", "createdAt", "updatedAt"]
+    },
+    "Playlist": {
+      "title": "Playlist",
+      "description": "A listener-owned custom playlist.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "coverUrl": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "trackIds": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "description", "coverUrl", "trackIds", "createdAt", "updatedAt"]
+    },
+    "PlayHistoryEvent": {
+      "title": "PlayHistoryEvent",
+      "description": "A single track playback record inside a listener's history.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "trackId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "trackTitle": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "artistId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "artistName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "releaseId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "coverUrl": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "playedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "trackId", "trackTitle", "artistId", "artistName", "releaseId", "coverUrl", "playedAt"]
+    }
+  },
+  "firestore": {
+    "/artists/{artistId}": {
+      "schema": { "$ref": "#/entities/Artist" },
+      "description": "Public artist catalog profiles."
+    },
+    "/releases/{releaseId}": {
+      "schema": { "$ref": "#/entities/Release" },
+      "description": "Albums, singles, and EPs (published publicly readable, drafts admin only)."
+    },
+    "/tracks/{trackId}": {
+      "schema": { "$ref": "#/entities/Track" },
+      "description": "Individual audio tracks linked to releases and artists."
+    },
+    "/artworks/{artworkId}": {
+      "schema": { "$ref": "#/entities/Artwork" },
+      "description": "Visual artwork gallery items linked optionally to releases and artists."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private listener profile and saved library references."
+    },
+    "/users/{userId}/playlists/{playlistId}": {
+      "schema": { "$ref": "#/entities/Playlist" },
+      "description": "Listener custom playlists."
+    },
+    "/users/{userId}/history/{eventId}": {
+      "schema": { "$ref": "#/entities/PlayHistoryEvent" },
+      "description": "Listener playback history entries."
+    }
+  }
+}

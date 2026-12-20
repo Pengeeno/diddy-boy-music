@@ -1,0 +1,28 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isVerifiedUser() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    match /audio/{uid}/{allPaths=**} {
+      allow read: if true;
+      allow write: if isVerifiedUser()
+        && request.auth.uid == uid
+        && request.resource.size < 100 * 1024 * 1024
+        && request.resource.contentType.matches('audio/.*|application/octet-stream');
+    }
+
+    match /artwork/{uid}/{allPaths=**} {
+      allow read: if true;
+      allow write: if isVerifiedUser()
+        && request.auth.uid == uid
+        && request.resource.size < 20 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

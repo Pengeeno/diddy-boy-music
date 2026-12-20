@@ -1,0 +1,584 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  increment,
+  limit,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import { getDownloadURL, ref, uploadBytesResumable } from 'firebase/storage';
+import type {
+  Artist,
+  Artwork,
+  PlayHistoryEvent,
+  Playlist,
+  Release,
+  Track,
+  UserProfile,
+} from '../types/music';
+import { safeId, slugify } from '../types/music';
+import { db, handleFirestoreError, OperationType, storage } from './firebase';
+
+function clip(val: string | undefined | null, max: number): string {
+  return (val || '').trim().slice(0, max);
+}
+
+function cleanId(id: string): string {
+  return id.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128) || safeId('doc');
+}
+
+function normalizeStringList(arr: string[] | undefined, max: number): string[] {
+  return Array.from(new Set((arr || []).map((s) => s.trim()).filter(Boolean))).slice(0, max);
+}
+
+function timestampToIso(val: unknown): string {
+  if (!val) return '';
+  if (typeof val === 'string') return val;
+  if (
+    typeof val === 'object' &&
+    val !== null &&
+    'toDate' in val &&
+    typeof (val as { toDate: () => Date }).toDate === 'function'
+  ) {
+    return (val as { toDate: () => Date }).toDate().toISOString();
+  }
+  return '';
+}
+
+function mapDoc<T>(id: string, data: Record<string, unknown>): T {
+  const out: Record<string, unknown> = { ...data, id };
+  if ('createdAt' in out) out.createdAt = timestampToIso(out.createdAt);
+  if ('updatedAt' in out) out.updatedAt = timestampToIso(out.updatedAt);
+  if ('playedAt' in out) out.playedAt = timestampToIso(out.playedAt);
+  return out as T;
+}
+
+function mergeById<T extends { id: string }>(...lists: T[][]): T[] {
+  const seen = new Map<string, T>();
+  for (const list of lists) {
+    for (const item of list) {
+      seen.set(item.id, item);
+    }
+  }
+  return Array.from(seen.values());
+}
+
+// --- Upload Helper (Firebase Storage scoped per user UID) ---
+export function uploadMediaFile(
+  file: File,
+  folder: 'audio' | 'artwork',
+  ownerId: string,
+  onProgress?: (pct: number) => void,
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const ext = (file.name.split('.').pop() || 'bin').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const storagePath = `${folder}/${cleanId(ownerId)}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
+    const storageRef = ref(storage, storagePath);
+    const task = uploadBytesResumable(storageRef, file, {
+      contentType: file.type || (folder === 'audio' ? 'audio/mpeg' : 'image/jpeg'),
+    });
+
+    task.on(
+      'state_changed',
+      (snap) => {
+        if (snap.totalBytes > 0) {
+          onProgress?.(Math.round((snap.bytesTransferred / snap.totalBytes) * 100));
+        }
+      },
+      (error) => reject(error),
+      async () => {
+        try {
+          const url = await getDownloadURL(task.snapshot.ref);
+          onProgress?.(100);
+          resolve(url);
+        } catch (err) {
+          reject(err);
+        }
+      },
+    );
+  });
+}
+
+// --- Audio Metadata Detection ---
+export function detectAudioDuration(file: File): Promise<number> {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const audio = new Audio();
+    audio.preload = 'metadata';
+    const cleanup = () => {
+      URL.revokeObjectURL(url);
+    };
+    audio.onloadedmetadata = () => {
+      const dur = Number.isFinite(audio.duration) ? Math.round(audio.duration) : 0;
+      cleanup();
+      resolve(dur);
+    };
+    audio.onerror = () => {
+      cleanup();
+      resolve(0);
+    };
+    audio.src = url;
+  });
+}
+
+export function cleanTrackTitleFromFile(filename: string): string {
+  return filename
+    .replace(/\.(mp3|wav|m4a|flac|ogg|aac)$/i, '')
+    .replace(/^\d+[\s._-]+/, '')
+    .replace(/[_]+/g, ' ')
+    .trim()
+    .slice(0, 140);
+}
+
+// --- Catalog Reads (Quota-efficient, security-rule-scoped) ---
+export async function fetchCatalogData(uid: string | null, isAdminUser: boolean): Promise<{
+  artists: Artist[];
+  releases: Release[];
+  tracks: Track[];
+  artworks: Artwork[];
+}> {
+  const artistsPromise = getDocs(query(collection(db, 'artists'), limit(100))).catch((err) => {
+    handleFirestoreError(err, OperationType.LIST, 'artists');
+  });
+
+  if (isAdminUser) {
+    const [artistsSnap, releasesSnap, tracksSnap, artworksSnap] = await Promise.all([
+      artistsPromise,
+      getDocs(query(collection(db, 'releases'), limit(200))).catch((err) => {
+        handleFirestoreError(err, OperationType.LIST, 'releases');
+      }),
+      getDocs(query(collection(db, 'tracks'), limit(500))).catch((err) => {
+        handleFirestoreError(err, OperationType.LIST, 'tracks');
+      }),
+      getDocs(query(collection(db, 'artworks'), limit(200))).catch((err) => {
+        handleFirestoreError(err, OperationType.LIST, 'artworks');
+      }),
+    ]);
+
+    return {
+      artists: artistsSnap.docs.map((d) => mapDoc<Artist>(d.id, d.data())),
+      releases: releasesSnap.docs.map((d) => mapDoc<Release>(d.id, d.data())),
+      tracks: tracksSnap.docs.map((d) => mapDoc<Track>(d.id, d.data())),
+      artworks: artworksSnap.docs.map((d) => mapDoc<Artwork>(d.id, d.data())),
+    };
+  }
+
+  // Published items for everyone + own drafts for signed-in users
+  const [
+    artistsSnap,
+    pubReleasesSnap,
+    pubTracksSnap,
+    pubArtworksSnap,
+    ownReleasesSnap,
+    ownTracksSnap,
+    ownArtworksSnap,
+  ] = await Promise.all([
+    artistsPromise,
+    getDocs(query(collection(db, 'releases'), where('status', '==', 'published'), limit(200))).catch(
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, 'releases');
+      },
+    ),
+    getDocs(query(collection(db, 'tracks'), where('status', '==', 'published'), limit(500))).catch(
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, 'tracks');
+      },
+    ),
+    getDocs(query(collection(db, 'artworks'), where('status', '==', 'published'), limit(200))).catch(
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, 'artworks');
+      },
+    ),
+    uid
+      ? getDocs(query(collection(db, 'releases'), where('ownerId', '==', uid), limit(100))).catch(
+          () => null,
+        )
+      : Promise.resolve(null),
+    uid
+      ? getDocs(query(collection(db, 'tracks'), where('ownerId', '==', uid), limit(300))).catch(
+          () => null,
+        )
+      : Promise.resolve(null),
+    uid
+      ? getDocs(query(collection(db, 'artworks'), where('ownerId', '==', uid), limit(100))).catch(
+          () => null,
+        )
+      : Promise.resolve(null),
+  ]);
+
+  return {
+    artists: artistsSnap.docs.map((d) => mapDoc<Artist>(d.id, d.data())),
+    releases: mergeById(
+      pubReleasesSnap.docs.map((d) => mapDoc<Release>(d.id, d.data())),
+      ownReleasesSnap ? ownReleasesSnap.docs.map((d) => mapDoc<Release>(d.id, d.data())) : [],
+    ),
+    tracks: mergeById(
+      pubTracksSnap.docs.map((d) => mapDoc<Track>(d.id, d.data())),
+      ownTracksSnap ? ownTracksSnap.docs.map((d) => mapDoc<Track>(d.id, d.data())) : [],
+    ),
+    artworks: mergeById(
+      pubArtworksSnap.docs.map((d) => mapDoc<Artwork>(d.id, d.data())),
+      ownArtworksSnap ? ownArtworksSnap.docs.map((d) => mapDoc<Artwork>(d.id, d.data())) : [],
+    ),
+  };
+}
+
+// --- CRUD: Artists ---
+export async function saveArtistDoc(artist: Artist, ownerId: string, isNew: boolean): Promise<void> {
+  const id = cleanId(artist.id);
+  const path = `artists/${id}`;
+  try {
+    if (isNew) {
+      await setDoc(doc(db, 'artists', id), {
+        id,
+        ownerId: clip(ownerId, 128),
+        name: clip(artist.name, 120) || 'Untitled Artist',
+        slug: slugify(artist.slug || artist.name),
+        bio: clip(artist.bio, 2000),
+        origin: clip(artist.origin, 120),
+        avatarUrl: clip(artist.avatarUrl, 1000),
+        bannerUrl: clip(artist.bannerUrl, 1000),
+        accentColor: clip(artist.accentColor, 32) || '#D49B4B',
+        featured: Boolean(artist.featured),
+        totalPlays: Math.max(0, artist.totalPlays || 0),
+        monthlyListeners: Math.max(0, artist.monthlyListeners || 0),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(doc(db, 'artists', id), {
+        name: clip(artist.name, 120) || 'Untitled Artist',
+        slug: slugify(artist.slug || artist.name),
+        bio: clip(artist.bio, 2000),
+        origin: clip(artist.origin, 120),
+        avatarUrl: clip(artist.avatarUrl, 1000),
+        bannerUrl: clip(artist.bannerUrl, 1000),
+        accentColor: clip(artist.accentColor, 32) || '#D49B4B',
+        featured: Boolean(artist.featured),
+        totalPlays: Math.max(0, artist.totalPlays || 0),
+        monthlyListeners: Math.max(0, artist.monthlyListeners || 0),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteArtistDoc(artistId: string): Promise<void> {
+  const id = cleanId(artistId);
+  try {
+    await deleteDoc(doc(db, 'artists', id));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `artists/${id}`);
+  }
+}
+
+// --- CRUD: Releases & Tracks ---
+export async function saveReleaseDoc(release: Release, ownerId: string, isNew: boolean): Promise<void> {
+  const id = cleanId(release.id);
+  const path = `releases/${id}`;
+  const common = {
+    title: clip(release.title, 160) || 'Untitled Release',
+    artistId: cleanId(release.artistId),
+    artistName: clip(release.artistName, 120) || 'Unknown Artist',
+    featuredArtists: normalizeStringList(release.featuredArtists, 10),
+    type: release.type,
+    releaseDate: clip(release.releaseDate, 32) || new Date().toISOString().slice(0, 10),
+    coverUrl: clip(release.coverUrl, 1000),
+    accentColor: clip(release.accentColor, 32) || '#D49B4B',
+    description: clip(release.description, 2000),
+    credits: clip(release.credits, 2000),
+    status: release.status,
+    isSample: false,
+    featured: Boolean(release.featured),
+    totalDuration: Math.max(0, Math.round(release.totalDuration || 0)),
+    trackCount: Math.max(0, Math.round(release.trackCount || 0)),
+    playCount: Math.max(0, Math.round(release.playCount || 0)),
+    updatedAt: serverTimestamp(),
+  };
+  try {
+    if (isNew) {
+      await setDoc(doc(db, 'releases', id), {
+        id,
+        ownerId: clip(ownerId, 128),
+        ...common,
+        createdAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(doc(db, 'releases', id), common);
+    }
+  } catch (err) {
+    handleFirestoreError(err, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteReleaseWithTracks(releaseId: string, trackIds: string[]): Promise<void> {
+  const batch = writeBatch(db);
+  batch.delete(doc(db, 'releases', cleanId(releaseId)));
+  trackIds.forEach((tid) => batch.delete(doc(db, 'tracks', cleanId(tid))));
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `releases/${releaseId}`);
+  }
+}
+
+export async function saveTrackDoc(track: Track, ownerId: string, isNew: boolean): Promise<void> {
+  const id = cleanId(track.id);
+  const path = `tracks/${id}`;
+  const common = {
+    title: clip(track.title, 160) || 'Untitled Track',
+    releaseId: cleanId(track.releaseId),
+    releaseTitle: clip(track.releaseTitle, 160) || 'Untitled Release',
+    artistId: cleanId(track.artistId),
+    artistName: clip(track.artistName, 120) || 'Unknown Artist',
+    featuredArtists: normalizeStringList(track.featuredArtists, 10),
+    trackNumber: Math.max(1, Math.min(200, Math.round(track.trackNumber || 1))),
+    duration: Math.max(0, Math.round(track.duration || 0)),
+    audioUrl: clip(track.audioUrl, 1500),
+    sampleSynthPreset: '',
+    coverUrl: clip(track.coverUrl, 1000),
+    accentColor: clip(track.accentColor, 32) || '#D49B4B',
+    credits: clip(track.credits, 1000),
+    bpm: Math.max(0, Math.min(300, Math.round(track.bpm || 0))),
+    status: track.status,
+    isSample: false,
+    playCount: Math.max(0, Math.round(track.playCount || 0)),
+    updatedAt: serverTimestamp(),
+  };
+  try {
+    if (isNew) {
+      await setDoc(doc(db, 'tracks', id), {
+        id,
+        ownerId: clip(ownerId, 128),
+        ...common,
+        createdAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(doc(db, 'tracks', id), common);
+    }
+  } catch (err) {
+    handleFirestoreError(err, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteTrackDoc(trackId: string): Promise<void> {
+  const id = cleanId(trackId);
+  try {
+    await deleteDoc(doc(db, 'tracks', id));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `tracks/${id}`);
+  }
+}
+
+export async function reorderTracksBatch(orderedTracks: Track[]): Promise<void> {
+  const batch = writeBatch(db);
+  orderedTracks.forEach((t, idx) => {
+    batch.update(doc(db, 'tracks', cleanId(t.id)), {
+      trackNumber: idx + 1,
+      updatedAt: serverTimestamp(),
+    });
+  });
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, 'tracks/reorder');
+  }
+}
+
+// --- CRUD: Artworks ---
+export async function saveArtworkDoc(artwork: Artwork, ownerId: string, isNew: boolean): Promise<void> {
+  const id = cleanId(artwork.id);
+  const path = `artworks/${id}`;
+  const common = {
+    title: clip(artwork.title, 160) || 'Untitled Artwork',
+    category: artwork.category,
+    imageUrl: clip(artwork.imageUrl, 1500),
+    artistId: clip(artwork.artistId, 128),
+    artistName: clip(artwork.artistName, 120),
+    releaseId: clip(artwork.releaseId, 128),
+    releaseTitle: clip(artwork.releaseTitle, 160),
+    description: clip(artwork.description, 1000),
+    status: artwork.status,
+    isSample: false,
+    updatedAt: serverTimestamp(),
+  };
+  try {
+    if (isNew) {
+      await setDoc(doc(db, 'artworks', id), {
+        id,
+        ownerId: clip(ownerId, 128),
+        ...common,
+        createdAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(doc(db, 'artworks', id), common);
+    }
+  } catch (err) {
+    handleFirestoreError(err, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteArtworkDoc(artworkId: string): Promise<void> {
+  const id = cleanId(artworkId);
+  try {
+    await deleteDoc(doc(db, 'artworks', id));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `artworks/${id}`);
+  }
+}
+
+// --- Listener Profile, Library, Playlists, and History ---
+export async function ensureUserProfile(user: {
+  uid: string;
+  displayName: string | null;
+  email: string | null;
+  photoURL: string | null;
+}): Promise<UserProfile> {
+  const refDoc = doc(db, 'users', user.uid);
+  try {
+    const snap = await getDoc(refDoc);
+    if (snap.exists()) {
+      return mapDoc<UserProfile>(snap.id, snap.data());
+    }
+    const profile: UserProfile = {
+      uid: user.uid,
+      displayName: clip(user.displayName || 'Listener', 120),
+      email: clip(user.email || '', 254),
+      photoURL: clip(user.photoURL || '', 1000),
+      favoriteTrackIds: [],
+      favoriteReleaseIds: [],
+      savedReleaseIds: [],
+    };
+    await setDoc(refDoc, {
+      ...profile,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return profile;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}`);
+  }
+}
+
+export async function updateUserLibraryLists(
+  uid: string,
+  patch: Partial<Pick<UserProfile, 'favoriteTrackIds' | 'favoriteReleaseIds' | 'savedReleaseIds'>>,
+): Promise<void> {
+  const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
+  if (patch.favoriteTrackIds) payload.favoriteTrackIds = normalizeStringList(patch.favoriteTrackIds, 200);
+  if (patch.favoriteReleaseIds) payload.favoriteReleaseIds = normalizeStringList(patch.favoriteReleaseIds, 100);
+  if (patch.savedReleaseIds) payload.savedReleaseIds = normalizeStringList(patch.savedReleaseIds, 100);
+
+  try {
+    await updateDoc(doc(db, 'users', uid), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+  }
+}
+
+export async function fetchUserPlaylists(uid: string): Promise<Playlist[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'users', uid, 'playlists'), limit(50)));
+    return snap.docs.map((d) => mapDoc<Playlist>(d.id, d.data()));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, `users/${uid}/playlists`);
+  }
+}
+
+export async function savePlaylistDoc(uid: string, playlist: Playlist, isNew: boolean): Promise<void> {
+  const id = cleanId(playlist.id);
+  const path = `users/${uid}/playlists/${id}`;
+  try {
+    if (isNew) {
+      await setDoc(doc(db, 'users', uid, 'playlists', id), {
+        id,
+        ownerId: uid,
+        name: clip(playlist.name, 120) || 'Untitled Playlist',
+        description: clip(playlist.description, 500),
+        coverUrl: clip(playlist.coverUrl, 1000),
+        trackIds: normalizeStringList(playlist.trackIds, 200),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(doc(db, 'users', uid, 'playlists', id), {
+        name: clip(playlist.name, 120) || 'Untitled Playlist',
+        description: clip(playlist.description, 500),
+        coverUrl: clip(playlist.coverUrl, 1000),
+        trackIds: normalizeStringList(playlist.trackIds, 200),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function deletePlaylistDoc(uid: string, playlistId: string): Promise<void> {
+  const id = cleanId(playlistId);
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'playlists', id));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `users/${uid}/playlists/${id}`);
+  }
+}
+
+export async function fetchUserHistory(uid: string): Promise<PlayHistoryEvent[]> {
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'users', uid, 'history'), orderBy('playedAt', 'desc'), limit(80)),
+    );
+    return snap.docs.map((d) => mapDoc<PlayHistoryEvent>(d.id, d.data()));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, `users/${uid}/history`);
+  }
+}
+
+export async function recordPlayEvent(uid: string, track: Track): Promise<PlayHistoryEvent> {
+  const eventId = safeId('play');
+  const event: PlayHistoryEvent = {
+    id: eventId,
+    ownerId: uid,
+    trackId: track.id,
+    trackTitle: clip(track.title, 160),
+    artistId: track.artistId,
+    artistName: clip(track.artistName, 120),
+    releaseId: track.releaseId,
+    coverUrl: clip(track.coverUrl, 1000),
+    playedAt: new Date().toISOString(),
+  };
+
+  try {
+    await setDoc(doc(db, 'users', uid, 'history', eventId), {
+      ...event,
+      playedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    console.warn('Could not persist play history event:', err);
+  }
+
+  updateDoc(doc(db, 'tracks', cleanId(track.id)), {
+    playCount: increment(1),
+    updatedAt: serverTimestamp(),
+  }).catch(() => {});
+  updateDoc(doc(db, 'releases', cleanId(track.releaseId)), {
+    playCount: increment(1),
+    updatedAt: serverTimestamp(),
+  }).catch(() => {});
+  updateDoc(doc(db, 'artists', cleanId(track.artistId)), {
+    totalPlays: increment(1),
+    updatedAt: serverTimestamp(),
+  }).catch(() => {});
+
+  return event;
+}

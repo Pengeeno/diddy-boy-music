@@ -1,0 +1,370 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'lachlanrochee@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isDocOwner() {
+      return isVerified() && existing().ownerId == request.auth.uid;
+    }
+
+    function isValidOptionalString(data, key, maxLen) {
+      return data[key] is string && data[key].size() <= maxLen;
+    }
+
+    function isValidBoundedStringList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string);
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidArtist(data) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'name', 'slug', 'bio', 'origin', 'avatarUrl', 'bannerUrl',
+          'accentColor', 'featured', 'totalPlays', 'monthlyListeners', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerId', 'name', 'slug', 'bio', 'origin', 'avatarUrl', 'bannerUrl',
+          'accentColor', 'featured', 'totalPlays', 'monthlyListeners', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.slug is string && data.slug.size() >= 1 && data.slug.size() <= 120 && data.slug.matches('^[a-z0-9\\-]+$') &&
+        isValidOptionalString(data, 'bio', 2000) &&
+        isValidOptionalString(data, 'origin', 120) &&
+        isValidOptionalString(data, 'avatarUrl', 1000) &&
+        isValidOptionalString(data, 'bannerUrl', 1000) &&
+        data.accentColor is string && data.accentColor.size() >= 4 && data.accentColor.size() <= 32 &&
+        data.featured is bool &&
+        data.totalPlays is number && data.totalPlays >= 0 &&
+        data.monthlyListeners is number && data.monthlyListeners >= 0 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRelease(data) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'title', 'artistId', 'artistName', 'featuredArtists', 'type',
+          'releaseDate', 'coverUrl', 'accentColor', 'description', 'credits',
+          'status', 'isSample', 'featured', 'totalDuration', 'trackCount', 'playCount',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerId', 'title', 'artistId', 'artistName', 'featuredArtists', 'type',
+          'releaseDate', 'coverUrl', 'accentColor', 'description', 'credits',
+          'status', 'isSample', 'featured', 'totalDuration', 'trackCount', 'playCount',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        isValidId(data.artistId) &&
+        data.artistName is string && data.artistName.size() >= 1 && data.artistName.size() <= 120 &&
+        isValidBoundedStringList(data.featuredArtists, 10) &&
+        data.type in ['album', 'single', 'ep'] &&
+        data.releaseDate is string && data.releaseDate.size() >= 4 && data.releaseDate.size() <= 32 &&
+        isValidOptionalString(data, 'coverUrl', 1000) &&
+        data.accentColor is string && data.accentColor.size() >= 4 && data.accentColor.size() <= 32 &&
+        isValidOptionalString(data, 'description', 2000) &&
+        isValidOptionalString(data, 'credits', 2000) &&
+        data.status in ['published', 'draft'] &&
+        data.isSample is bool &&
+        data.featured is bool &&
+        data.totalDuration is number && data.totalDuration >= 0 &&
+        data.trackCount is number && data.trackCount >= 0 &&
+        data.playCount is number && data.playCount >= 0 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTrack(data) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'title', 'releaseId', 'releaseTitle', 'artistId', 'artistName',
+          'featuredArtists', 'trackNumber', 'duration', 'audioUrl', 'sampleSynthPreset',
+          'coverUrl', 'accentColor', 'credits', 'bpm', 'status', 'isSample',
+          'playCount', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerId', 'title', 'releaseId', 'releaseTitle', 'artistId', 'artistName',
+          'featuredArtists', 'trackNumber', 'duration', 'audioUrl', 'sampleSynthPreset',
+          'coverUrl', 'accentColor', 'credits', 'bpm', 'status', 'isSample',
+          'playCount', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        isValidId(data.releaseId) &&
+        data.releaseTitle is string && data.releaseTitle.size() >= 1 && data.releaseTitle.size() <= 160 &&
+        isValidId(data.artistId) &&
+        data.artistName is string && data.artistName.size() >= 1 && data.artistName.size() <= 120 &&
+        isValidBoundedStringList(data.featuredArtists, 10) &&
+        data.trackNumber is number && data.trackNumber >= 1 && data.trackNumber <= 200 &&
+        data.duration is number && data.duration >= 0 &&
+        isValidOptionalString(data, 'audioUrl', 1500) &&
+        isValidOptionalString(data, 'sampleSynthPreset', 64) &&
+        isValidOptionalString(data, 'coverUrl', 1000) &&
+        data.accentColor is string && data.accentColor.size() >= 4 && data.accentColor.size() <= 32 &&
+        isValidOptionalString(data, 'credits', 1000) &&
+        data.bpm is number && data.bpm >= 0 && data.bpm <= 300 &&
+        data.status in ['published', 'draft'] &&
+        data.isSample is bool &&
+        data.playCount is number && data.playCount >= 0 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidArtwork(data) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'title', 'category', 'imageUrl', 'artistId', 'artistName',
+          'releaseId', 'releaseTitle', 'description', 'status', 'isSample',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerId', 'title', 'category', 'imageUrl', 'artistId', 'artistName',
+          'releaseId', 'releaseTitle', 'description', 'status', 'isSample',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.category in ['album-cover', 'single-cover', 'alternative-cover', 'cd-artwork', 'poster', 'unreleased'] &&
+        data.imageUrl is string && data.imageUrl.size() >= 1 && data.imageUrl.size() <= 1500 &&
+        isValidOptionalString(data, 'artistId', 128) &&
+        isValidOptionalString(data, 'artistName', 120) &&
+        isValidOptionalString(data, 'releaseId', 128) &&
+        isValidOptionalString(data, 'releaseTitle', 160) &&
+        isValidOptionalString(data, 'description', 1000) &&
+        data.status in ['published', 'draft'] &&
+        data.isSample is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'email', 'photoURL',
+          'favoriteTrackIds', 'favoriteReleaseIds', 'savedReleaseIds',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'photoURL',
+          'favoriteTrackIds', 'favoriteReleaseIds', 'savedReleaseIds',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.uid is string && data.uid == userId && data.uid.size() <= 128 &&
+        isValidOptionalString(data, 'displayName', 120) &&
+        isValidOptionalString(data, 'email', 254) &&
+        isValidOptionalString(data, 'photoURL', 1000) &&
+        isValidBoundedStringList(data.favoriteTrackIds, 200) &&
+        isValidBoundedStringList(data.favoriteReleaseIds, 100) &&
+        isValidBoundedStringList(data.savedReleaseIds, 100) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPlaylist(data, userId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'name', 'description', 'coverUrl', 'trackIds', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerId', 'name', 'description', 'coverUrl', 'trackIds', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.ownerId is string && data.ownerId == userId && data.ownerId.size() <= 128 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        isValidOptionalString(data, 'description', 500) &&
+        isValidOptionalString(data, 'coverUrl', 1000) &&
+        isValidBoundedStringList(data.trackIds, 200) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPlayHistoryEvent(data, userId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'trackId', 'trackTitle', 'artistId', 'artistName',
+          'releaseId', 'coverUrl', 'playedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerId', 'trackId', 'trackTitle', 'artistId', 'artistName',
+          'releaseId', 'coverUrl', 'playedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.ownerId is string && data.ownerId == userId && data.ownerId.size() <= 128 &&
+        data.trackId is string && data.trackId.size() >= 1 && data.trackId.size() <= 128 &&
+        data.trackTitle is string && data.trackTitle.size() >= 1 && data.trackTitle.size() <= 160 &&
+        data.artistId is string && data.artistId.size() >= 1 && data.artistId.size() <= 128 &&
+        data.artistName is string && data.artistName.size() >= 1 && data.artistName.size() <= 120 &&
+        data.releaseId is string && data.releaseId.size() >= 1 && data.releaseId.size() <= 128 &&
+        isValidOptionalString(data, 'coverUrl', 1000) &&
+        data.playedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // Admins registry (read-only for self/admin, no client writes)
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list, create, update, delete: if false;
+    }
+
+    // Artists (public catalog; any verified user can create & manage their own)
+    match /artists/{artistId} {
+      allow get: if isValidId(artistId);
+      allow list: if true;
+      allow create: if isVerified() && isValidId(artistId) && isValidArtist(incoming()) &&
+        incoming().id == artistId &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(artistId) && isValidArtist(incoming()) && (
+        ((isAdmin() || isDocOwner()) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time) ||
+        (isVerified() &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['totalPlays', 'updatedAt']) &&
+          incoming().totalPlays == existing().totalPlays + 1 &&
+          incoming().updatedAt == request.time)
+      );
+      allow delete: if (isAdmin() || isDocOwner()) && isValidId(artistId);
+    }
+
+    // Releases (published publicly readable; drafts owner/admin only; any verified user can upload)
+    match /releases/{releaseId} {
+      allow get: if isValidId(releaseId) && (existing().status == 'published' || isDocOwner() || isAdmin());
+      allow list: if existing().status == 'published' || isDocOwner() || isAdmin();
+      allow create: if isVerified() && isValidId(releaseId) && isValidRelease(incoming()) &&
+        incoming().id == releaseId &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(releaseId) && isValidRelease(incoming()) && (
+        ((isAdmin() || isDocOwner()) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time) ||
+        (isVerified() &&
+          existing().status == 'published' &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['playCount', 'updatedAt']) &&
+          incoming().playCount == existing().playCount + 1 &&
+          incoming().updatedAt == request.time)
+      );
+      allow delete: if (isAdmin() || isDocOwner()) && isValidId(releaseId);
+    }
+
+    // Tracks (published publicly readable; drafts owner/admin only; any verified user can upload)
+    match /tracks/{trackId} {
+      allow get: if isValidId(trackId) && (existing().status == 'published' || isDocOwner() || isAdmin());
+      allow list: if existing().status == 'published' || isDocOwner() || isAdmin();
+      allow create: if isVerified() && isValidId(trackId) && isValidTrack(incoming()) &&
+        incoming().id == trackId &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(trackId) && isValidTrack(incoming()) && (
+        ((isAdmin() || isDocOwner()) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time) ||
+        (isVerified() &&
+          existing().status == 'published' &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['playCount', 'updatedAt']) &&
+          incoming().playCount == existing().playCount + 1 &&
+          incoming().updatedAt == request.time)
+      );
+      allow delete: if (isAdmin() || isDocOwner()) && isValidId(trackId);
+    }
+
+    // Artworks (published publicly readable; drafts owner/admin only; any verified user can upload)
+    match /artworks/{artworkId} {
+      allow get: if isValidId(artworkId) && (existing().status == 'published' || isDocOwner() || isAdmin());
+      allow list: if existing().status == 'published' || isDocOwner() || isAdmin();
+      allow create: if isVerified() && isValidId(artworkId) && isValidArtwork(incoming()) &&
+        incoming().id == artworkId &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if (isAdmin() || isDocOwner()) && isValidId(artworkId) && isValidArtwork(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if (isAdmin() || isDocOwner()) && isValidId(artworkId);
+    }
+
+    // Users (PII isolated to owner or admin)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isOwner(userId) && isVerified() && isValidId(userId) && isValidUserProfile(incoming(), userId) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId) && isVerified() && isValidId(userId) && isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'photoURL', 'favoriteTrackIds', 'favoriteReleaseIds', 'savedReleaseIds', 'updatedAt'
+        ]);
+      allow delete: if (isOwner(userId) || isAdmin()) && isValidId(userId);
+
+      // Custom Playlists (Master Gate: owner only)
+      match /playlists/{playlistId} {
+        allow get: if isValidId(userId) && isValidId(playlistId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow create: if isOwner(userId) && isVerified() && isValidId(userId) && isValidId(playlistId) && isValidPlaylist(incoming(), userId) && incoming().id == playlistId && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isOwner(userId) && isVerified() && isValidId(userId) && isValidId(playlistId) && isValidPlaylist(incoming(), userId) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'coverUrl', 'trackIds', 'updatedAt']);
+        allow delete: if (isOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(playlistId);
+      }
+
+      // Listening History (owner only, append-only)
+      match /history/{eventId} {
+        allow get: if isValidId(userId) && isValidId(eventId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow create: if isOwner(userId) && isVerified() && isValidId(userId) && isValidId(eventId) && isValidPlayHistoryEvent(incoming(), userId) && incoming().id == eventId && incoming().playedAt == request.time;
+        allow update: if false;
+        allow delete: if (isOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(eventId);
+      }
+    }
+  }
+}

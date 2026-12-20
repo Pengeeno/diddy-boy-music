@@ -1,0 +1,6 @@
+{
+  "name": "diddyboy music",
+  "description": "A dark-themed music streaming, archive, and upload platform with real-time Web Audio effects, artwork galleries, and persistent cloud libraries.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,1195 @@
+import { useState } from 'react';
+import {
+  Check,
+  GripVertical,
+  ImagePlus,
+  LogIn,
+  Music2,
+  Pencil,
+  Plus,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import { useMusic } from '../context/MusicContext';
+import {
+  cleanTrackTitleFromFile,
+  detectAudioDuration,
+  uploadMediaFile,
+} from '../lib/firestoreService';
+import type {
+  Artist,
+  Artwork,
+  ArtworkCategory,
+  PublishStatus,
+  Release,
+  ReleaseType,
+  Track,
+} from '../types/music';
+import { formatDuration, safeId, slugify } from '../types/music';
+import { MediaImage } from '../components/MediaImage';
+
+type AdminTab = 'releases' | 'artists' | 'artwork';
+
+export function AdminPage() {
+  const {
+    user,
+    canManageItem,
+    signIn,
+    artists,
+    releases,
+    tracks,
+    artworks,
+    upsertArtist,
+    removeArtist,
+    upsertRelease,
+    removeRelease,
+    upsertTrack,
+    removeTrack,
+    reorderReleaseTracks,
+    upsertArtwork,
+    removeArtwork,
+    notify,
+  } = useMusic();
+
+  const myArtists = artists.filter((a) => canManageItem(a.ownerId));
+  const myReleases = releases.filter((r) => canManageItem(r.ownerId));
+  const myArtworks = artworks.filter((a) => canManageItem(a.ownerId));
+
+  const [tab, setTab] = useState<AdminTab>('releases');
+  const [editingReleaseId, setEditingReleaseId] = useState<string | null>(myReleases[0]?.id || null);
+  const [dragTrackId, setDragTrackId] = useState<string | null>(null);
+
+  const [uploadPct, setUploadPct] = useState<number | null>(null);
+  const [uploadLabel, setUploadLabel] = useState('');
+
+  // Release Form
+  const [relFormOpen, setRelFormOpen] = useState(false);
+  const [relEditing, setRelEditing] = useState<Release | null>(null);
+  const [relTitle, setRelTitle] = useState('');
+  const [relArtistId, setRelArtistId] = useState(myArtists[0]?.id || artists[0]?.id || '');
+  const [relFeatured, setRelFeatured] = useState('');
+  const [relType, setRelType] = useState<ReleaseType>('album');
+  const [relDate, setRelDate] = useState(new Date().toISOString().slice(0, 10));
+  const [relCoverUrl, setRelCoverUrl] = useState('');
+  const [relAccent, setRelAccent] = useState('#D49B4B');
+  const [relDesc, setRelDesc] = useState('');
+  const [relCredits, setRelCredits] = useState('');
+  const [relStatus, setRelStatus] = useState<PublishStatus>('published');
+
+  // Track Quick Add
+  const [trackTitle, setTrackTitle] = useState('');
+  const [trackFeatured, setTrackFeatured] = useState('');
+  const [trackCredits, setTrackCredits] = useState('');
+  const [trackBpm, setTrackBpm] = useState(0);
+  const [trackDuration, setTrackDuration] = useState(0);
+  const [trackAudioUrl, setTrackAudioUrl] = useState('');
+  const [trackStatus, setTrackStatus] = useState<PublishStatus>('published');
+  const [editingTrackId, setEditingTrackId] = useState<string | null>(null);
+
+  // Artist Form
+  const [artFormOpen, setArtFormOpen] = useState(false);
+  const [artistEditing, setArtistEditing] = useState<Artist | null>(null);
+  const [artistName, setArtistName] = useState('');
+  const [artistOrigin, setArtistOrigin] = useState('');
+  const [artistBio, setArtistBio] = useState('');
+  const [artistAvatar, setArtistAvatar] = useState('');
+  const [artistBanner, setArtistBanner] = useState('');
+  const [artistAccent, setArtistAccent] = useState('#D49B4B');
+
+  // Gallery Artwork Form
+  const [galleryTitle, setGalleryTitle] = useState('');
+  const [galleryCategory, setGalleryCategory] = useState<ArtworkCategory>('album-cover');
+  const [galleryImageUrl, setGalleryImageUrl] = useState('');
+  const [galleryArtistId, setGalleryArtistId] = useState('');
+  const [galleryReleaseId, setGalleryReleaseId] = useState('');
+  const [galleryDesc, setGalleryDesc] = useState('');
+  const [galleryStatus, setGalleryStatus] = useState<PublishStatus>('published');
+
+  if (!user) {
+    return (
+      <div className="max-w-lg mx-auto py-20 px-4 text-center space-y-5 animate-fade-up">
+        <div className="w-12 h-12 rounded-xl bg-white/[0.05] border border-white/[0.08] flex items-center justify-center mx-auto">
+          <Upload className="w-5 h-5 text-[var(--accent)]" />
+        </div>
+        <div className="space-y-2">
+          <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#F4F3EF]">
+            Sign in to upload your music
+          </h1>
+          <p className="text-sm text-[#A1A1AA] leading-relaxed">
+            Create an artist profile, upload MP3, WAV, M4A, or FLAC tracks with cover artwork, reorder songs, and publish releases to your cloud library.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => void signIn()}
+          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-semibold bg-[#F4F3EF] text-[#09090B] hover:bg-white transition-colors"
+        >
+          <LogIn className="w-4 h-4" />
+          <span>Sign in with Google</span>
+        </button>
+      </div>
+    );
+  }
+
+  if (!user.emailVerified) {
+    return (
+      <div className="max-w-lg mx-auto py-20 px-4 text-center space-y-4">
+        <h1 className="font-display text-2xl font-bold text-[#F4F3EF]">Verify your email</h1>
+        <p className="text-sm text-[#A1A1AA]">
+          Please verify your account email ({user.email}) before uploading music and artwork.
+        </p>
+      </div>
+    );
+  }
+
+  const activeRelease = myReleases.find((r) => r.id === editingReleaseId) || myReleases[0] || null;
+  const activeReleaseTracks = activeRelease
+    ? tracks
+        .filter((t) => t.releaseId === activeRelease.id)
+        .sort((a, b) => a.trackNumber - b.trackNumber)
+    : [];
+
+  const handleFileUpload = async (
+    file: File,
+    folder: 'audio' | 'artwork',
+    onDone: (url: string) => void,
+  ) => {
+    setUploadLabel(`Uploading ${file.name}...`);
+    setUploadPct(0);
+    try {
+      const url = await uploadMediaFile(file, folder, user.uid, setUploadPct);
+      onDone(url);
+      notify(`Uploaded ${file.name}`, 'success');
+    } catch (err) {
+      console.error('Upload failed:', err);
+      notify('Upload failed. Ensure Firebase Storage is enabled for this project.', 'error');
+    } finally {
+      setTimeout(() => {
+        setUploadPct(null);
+        setUploadLabel('');
+      }, 600);
+    }
+  };
+
+  const handleAudioFilesSelected = async (files: FileList | null) => {
+    if (!files || files.length === 0 || !activeRelease) return;
+    if (files.length === 1) {
+      const file = files[0];
+      const detectedDur = await detectAudioDuration(file);
+      setTrackDuration(detectedDur);
+      if (!trackTitle) setTrackTitle(cleanTrackTitleFromFile(file.name));
+      await handleFileUpload(file, 'audio', (url) => setTrackAudioUrl(url));
+      return;
+    }
+
+    let nextNumber = activeReleaseTracks.length + 1;
+    for (const file of Array.from(files)) {
+      const detectedDur = await detectAudioDuration(file);
+      let uploadedUrl = '';
+      setUploadLabel(`Uploading ${file.name}...`);
+      setUploadPct(0);
+      try {
+        uploadedUrl = await uploadMediaFile(file, 'audio', user.uid, setUploadPct);
+      } catch {
+        notify(`Could not upload ${file.name}`, 'error');
+        continue;
+      }
+      const newTrack: Track = {
+        id: safeId('trk'),
+        ownerId: user.uid,
+        title: cleanTrackTitleFromFile(file.name) || `Track ${nextNumber}`,
+        releaseId: activeRelease.id,
+        releaseTitle: activeRelease.title,
+        artistId: activeRelease.artistId,
+        artistName: activeRelease.artistName,
+        featuredArtists: [],
+        trackNumber: nextNumber,
+        duration: detectedDur || 180,
+        audioUrl: uploadedUrl,
+        sampleSynthPreset: '',
+        coverUrl: activeRelease.coverUrl,
+        accentColor: activeRelease.accentColor,
+        credits: activeRelease.credits,
+        bpm: 0,
+        status: activeRelease.status,
+        isSample: false,
+        playCount: 0,
+      };
+      nextNumber += 1;
+      await upsertTrack(newTrack, true);
+    }
+    setUploadPct(null);
+    setUploadLabel('');
+  };
+
+  const openNewRelease = () => {
+    const defaultArtist = myArtists[0] || artists[0];
+    setRelEditing(null);
+    setRelTitle('');
+    setRelArtistId(defaultArtist?.id || '');
+    setRelFeatured('');
+    setRelType('album');
+    setRelDate(new Date().toISOString().slice(0, 10));
+    setRelCoverUrl('');
+    setRelAccent(defaultArtist?.accentColor || '#D49B4B');
+    setRelDesc('');
+    setRelCredits('');
+    setRelStatus('published');
+    setRelFormOpen(true);
+  };
+
+  const openEditRelease = (r: Release) => {
+    setRelEditing(r);
+    setRelTitle(r.title);
+    setRelArtistId(r.artistId);
+    setRelFeatured(r.featuredArtists.join(', '));
+    setRelType(r.type);
+    setRelDate(r.releaseDate);
+    setRelCoverUrl(r.coverUrl);
+    setRelAccent(r.accentColor);
+    setRelDesc(r.description);
+    setRelCredits(r.credits);
+    setRelStatus(r.status);
+    setRelFormOpen(true);
+  };
+
+  const submitRelease = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const artist = artists.find((a) => a.id === relArtistId) || myArtists[0];
+    if (!artist) {
+      notify('Create an artist profile first under the Artists tab.', 'error');
+      setTab('artists');
+      setArtFormOpen(true);
+      return;
+    }
+    const id = relEditing?.id || safeId(slugify(relTitle));
+    const payload: Release = {
+      id,
+      ownerId: relEditing?.ownerId || user.uid,
+      title: relTitle.trim(),
+      artistId: artist.id,
+      artistName: artist.name,
+      featuredArtists: relFeatured.split(',').map((s) => s.trim()).filter(Boolean),
+      type: relType,
+      releaseDate: relDate,
+      coverUrl: relCoverUrl.trim(),
+      accentColor: relAccent || '#D49B4B',
+      description: relDesc.trim(),
+      credits: relCredits.trim(),
+      status: relStatus,
+      isSample: false,
+      featured: relEditing?.featured ?? true,
+      totalDuration: relEditing?.totalDuration ?? 0,
+      trackCount: relEditing?.trackCount ?? 0,
+      playCount: relEditing?.playCount ?? 0,
+    };
+    await upsertRelease(payload, !relEditing);
+    setEditingReleaseId(payload.id);
+    setRelFormOpen(false);
+  };
+
+  const submitTrack = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeRelease || !trackTitle.trim()) return;
+    const existing = editingTrackId ? tracks.find((t) => t.id === editingTrackId) : null;
+    const finalAudioUrl = trackAudioUrl.trim() || existing?.audioUrl || '';
+    if (!finalAudioUrl) {
+      notify('Upload an audio file or provide an audio URL.', 'error');
+      return;
+    }
+    const payload: Track = {
+      id: existing?.id || safeId('trk'),
+      ownerId: existing?.ownerId || user.uid,
+      title: trackTitle.trim(),
+      releaseId: activeRelease.id,
+      releaseTitle: activeRelease.title,
+      artistId: activeRelease.artistId,
+      artistName: activeRelease.artistName,
+      featuredArtists: trackFeatured.split(',').map((s) => s.trim()).filter(Boolean),
+      trackNumber: existing?.trackNumber || activeReleaseTracks.length + 1,
+      duration: trackDuration > 0 ? trackDuration : existing?.duration || 180,
+      audioUrl: finalAudioUrl,
+      sampleSynthPreset: '',
+      coverUrl: activeRelease.coverUrl,
+      accentColor: activeRelease.accentColor,
+      credits: trackCredits.trim() || activeRelease.credits,
+      bpm: Number(trackBpm) || 0,
+      status: trackStatus,
+      isSample: false,
+      playCount: existing?.playCount || 0,
+    };
+    await upsertTrack(payload, !existing);
+    setEditingTrackId(null);
+    setTrackTitle('');
+    setTrackFeatured('');
+    setTrackCredits('');
+    setTrackBpm(0);
+    setTrackDuration(0);
+    setTrackAudioUrl('');
+  };
+
+  const handleDropTrack = async (targetTrackId: string) => {
+    if (!activeRelease || !dragTrackId || dragTrackId === targetTrackId) return;
+    const list = [...activeReleaseTracks];
+    const fromIdx = list.findIndex((t) => t.id === dragTrackId);
+    const toIdx = list.findIndex((t) => t.id === targetTrackId);
+    if (fromIdx < 0 || toIdx < 0) return;
+    const [moved] = list.splice(fromIdx, 1);
+    list.splice(toIdx, 0, moved);
+    setDragTrackId(null);
+    await reorderReleaseTracks(activeRelease.id, list);
+  };
+
+  const submitArtist = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!artistName.trim()) return;
+    const id = artistEditing?.id || safeId(slugify(artistName));
+    await upsertArtist(
+      {
+        id,
+        ownerId: artistEditing?.ownerId || user.uid,
+        name: artistName.trim(),
+        slug: slugify(artistName),
+        origin: artistOrigin.trim(),
+        bio: artistBio.trim(),
+        avatarUrl: artistAvatar.trim(),
+        bannerUrl: artistBanner.trim(),
+        accentColor: artistAccent || '#D49B4B',
+        featured: true,
+        totalPlays: artistEditing?.totalPlays || 0,
+        monthlyListeners: artistEditing?.monthlyListeners || 0,
+      },
+      !artistEditing,
+    );
+    setRelArtistId(id);
+    setArtFormOpen(false);
+    setArtistEditing(null);
+  };
+
+  const submitGalleryArtwork = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!galleryTitle.trim() || !galleryImageUrl.trim()) {
+      notify('Artwork title and image are required.', 'error');
+      return;
+    }
+    const artist = artists.find((a) => a.id === galleryArtistId);
+    const rel = releases.find((r) => r.id === galleryReleaseId);
+    await upsertArtwork(
+      {
+        id: safeId('art'),
+        ownerId: user.uid,
+        title: galleryTitle.trim(),
+        category: galleryCategory,
+        imageUrl: galleryImageUrl.trim(),
+        artistId: artist?.id || '',
+        artistName: artist?.name || '',
+        releaseId: rel?.id || '',
+        releaseTitle: rel?.title || '',
+        description: galleryDesc.trim(),
+        status: galleryStatus,
+        isSample: false,
+      },
+      true,
+    );
+    setGalleryTitle('');
+    setGalleryImageUrl('');
+    setGalleryDesc('');
+  };
+
+  return (
+    <div className="space-y-8 pb-8 animate-fade-up">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div>
+          <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-[#F4F3EF]">
+            Upload & Manage
+          </h1>
+          <p className="text-xs text-[#71717A] mt-1">
+            MP3, WAV, M4A, FLAC audio · Cover artwork · Manage your releases and artist profiles
+          </p>
+        </div>
+      </div>
+
+      {uploadPct !== null && (
+        <div className="p-4 rounded-xl bg-[#111115] border border-[var(--accent)]/40 space-y-2">
+          <div className="flex justify-between text-xs">
+            <span className="text-[#F4F3EF] font-medium">{uploadLabel}</span>
+            <span className="font-mono-tabular text-[var(--accent)]">{uploadPct}%</span>
+          </div>
+          <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+            <div
+              className="h-full transition-all duration-150"
+              style={{ width: `${uploadPct}%`, backgroundColor: 'var(--accent)' }}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Tabs */}
+      <div className="inline-flex items-center gap-1 p-1 bg-[#111115] border border-white/[0.06] rounded-lg">
+        {(
+          [
+            { id: 'releases', label: 'Releases & Tracks' },
+            { id: 'artists', label: 'Artists' },
+            { id: 'artwork', label: 'Artwork Gallery' },
+          ] as const
+        ).map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => setTab(item.id)}
+            className={`px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+              tab === item.id
+                ? 'bg-[#F4F3EF] text-[#09090B]'
+                : 'text-[#A1A1AA] hover:text-[#F4F3EF]'
+            }`}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+
+      {/* TAB 1: Releases & Tracks */}
+      {tab === 'releases' && (
+        <div className="space-y-8">
+          {artists.length === 0 && !relFormOpen && (
+            <div className="p-6 rounded-2xl bg-[#111115] border border-white/[0.08] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <h2 className="font-display text-base font-semibold text-[#F4F3EF]">
+                  Start by creating your first artist profile
+                </h2>
+                <p className="text-xs text-[#A1A1AA]">
+                  Once you add an artist, you can create albums, singles, or EPs and upload audio tracks.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setTab('artists');
+                  setArtistEditing(null);
+                  setArtFormOpen(true);
+                }}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold bg-[var(--accent)] text-[#09090B] whitespace-nowrap w-fit"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Create artist</span>
+              </button>
+            </div>
+          )}
+
+          <div className="flex items-center justify-between">
+            <h2 className="font-display text-xl font-bold text-[#F4F3EF]">Your Releases</h2>
+            <button
+              type="button"
+              onClick={openNewRelease}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-[#F4F3EF] text-[#09090B] hover:bg-white"
+            >
+              <Plus className="w-4 h-4" />
+              <span>New release</span>
+            </button>
+          </div>
+
+          {relFormOpen && (
+            <form
+              onSubmit={(e) => void submitRelease(e)}
+              className="p-6 rounded-2xl bg-[#111115] border border-white/[0.1] space-y-4"
+            >
+              <h3 className="font-display text-lg font-semibold text-[#F4F3EF]">
+                {relEditing ? `Edit "${relEditing.title}"` : 'Create Release'}
+              </h3>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                <label className="space-y-1 text-xs">
+                  <span className="text-[#A1A1AA]">Title</span>
+                  <input
+                    required
+                    value={relTitle}
+                    onChange={(e) => setRelTitle(e.target.value)}
+                    placeholder="Release title"
+                    className="w-full px-3 py-2 rounded-lg bg-[#09090B] border border-white/[0.1] text-[#F4F3EF]"
+                  />
+                </label>
+
+                <label className="space-y-1 text-xs">
+                  <span className="text-[#A1A1AA]">Primary Artist</span>
+                  <select
+                    required
+                    value={relArtistId}
+                    onChange={(e) => setRelArtistId(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-[#09090B] border border-white/[0.1] text-[#F4F3EF]"
+                  >
+                    <option value="">Select artist…</option>
+                    {artists.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="space-y-1 text-xs">
+                  <span className="text-[#A1A1AA]">Type</span>
+                  <select
+                    value={relType}
+                    onChange={(e) => setRelType(e.target.value as ReleaseType)}
+                    className="w-full px-3 py-2 rounded-lg bg-[#09090B] border border-white/[0.1] text-[#F4F3EF]"
+                  >
+                    <option value="album">Album</option>
+                    <option value="ep">EP</option>
+                    <option value="single">Single</option>
+                  </select>
+                </label>
+
+                <label className="space-y-1 text-xs">
+                  <span className="text-[#A1A1AA]">Release Date</span>
+                  <input
+                    type="date"
+                    value={relDate}
+                    onChange={(e) => setRelDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-[#09090B] border border-white/[0.1] text-[#F4F3EF]"
+                  />
+                </label>
+
+                <label className="space-y-1 text-xs">
+                  <span className="text-[#A1A1AA]">Status</span>
+                  <select
+                    value={relStatus}
+                    onChange={(e) => setRelStatus(e.target.value as PublishStatus)}
+                    className="w-full px-3 py-2 rounded-lg bg-[#09090B] border border-white/[0.1] text-[#F4F3EF]"
+                  >
+                    <option value="published">Published</option>
+                    <option value="draft">Draft (unreleased)</option>
+                  </select>
+                </label>
+
+                <label className="space-y-1 text-xs">
+                  <span className="text-[#A1A1AA]">Accent Colour</span>
+                  <input
+                    type="color"
+                    value={relAccent}
+                    onChange={(e) => setRelAccent(e.target.value)}
+                    className="w-full h-9 rounded-lg bg-[#09090B] border border-white/[0.1] cursor-pointer"
+                  />
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <label className="space-y-1 text-xs">
+                  <span className="text-[#A1A1AA]">Featured Artists (comma separated)</span>
+                  <input
+                    value={relFeatured}
+                    onChange={(e) => setRelFeatured(e.target.value)}
+                    placeholder="Optional featured artists"
+                    className="w-full px-3 py-2 rounded-lg bg-[#09090B] border border-white/[0.1] text-[#F4F3EF]"
+                  />
+                </label>
+
+                <div className="space-y-1 text-xs">
+                  <span className="text-[#A1A1AA] block">Cover Artwork</span>
+                  <div className="flex items-center gap-2">
+                    <input
+                      value={relCoverUrl}
+                      onChange={(e) => setRelCoverUrl(e.target.value)}
+                      placeholder="Image URL or upload file"
+                      className="flex-1 px-3 py-2 rounded-lg bg-[#09090B] border border-white/[0.1] text-[#F4F3EF]"
+                    />
+                    <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-[#F4F3EF] cursor-pointer whitespace-nowrap">
+                      <ImagePlus className="w-3.5 h-3.5" />
+                      <span>Upload</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (f) void handleFileUpload(f, 'artwork', setRelCoverUrl);
+                        }}
+                      />
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              <label className="space-y-1 text-xs block">
+                <span className="text-[#A1A1AA]">Description</span>
+                <textarea
+                  rows={2}
+                  value={relDesc}
+                  onChange={(e) => setRelDesc(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-[#09090B] border border-white/[0.1] text-[#F4F3EF]"
+                />
+              </label>
+
+              <label className="space-y-1 text-xs block">
+                <span className="text-[#A1A1AA]">Production Credits</span>
+                <input
+                  value={relCredits}
+                  onChange={(e) => setRelCredits(e.target.value)}
+                  placeholder="Producers, mixing, mastering"
+                  className="w-full px-3 py-2 rounded-lg bg-[#09090B] border border-white/[0.1] text-[#F4F3EF]"
+                />
+              </label>
+
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-[var(--accent)] text-[#09090B]"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>{relEditing ? 'Save changes' : 'Create release'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRelFormOpen(false)}
+                  className="px-4 py-2 rounded-lg text-xs text-[#A1A1AA] hover:text-white"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          )}
+
+          {myReleases.length === 0 ? (
+            <div className="py-16 px-6 rounded-2xl bg-[#111115] border border-white/[0.06] text-center space-y-2">
+              <Music2 className="w-7 h-7 text-[#71717A] mx-auto" />
+              <p className="font-display text-lg font-semibold text-[#F4F3EF]">No releases yet</p>
+              <p className="text-xs text-[#71717A]">
+                Click New release above to create your first album, single, or EP.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-[320px_1fr] gap-6">
+              <div className="space-y-2">
+                {myReleases.map((rel) => {
+                  const active = activeRelease?.id === rel.id;
+                  return (
+                    <div
+                      key={rel.id}
+                      className={`flex items-center gap-3 p-2.5 rounded-xl border transition-colors ${
+                        active
+                          ? 'bg-[#17171C] border-[var(--accent)]/60'
+                          : 'bg-[#111115] border-white/[0.06] hover:border-white/[0.14]'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setEditingReleaseId(rel.id)}
+                        className="flex items-center gap-3 min-w-0 flex-1 text-left"
+                      >
+                        <div className="w-11 h-11 rounded-md overflow-hidden shrink-0">
+                          <MediaImage src={rel.coverUrl} alt={rel.title} accentColor={rel.accentColor} />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium text-[#F4F3EF] truncate">{rel.title}</p>
+                          <p className="text-xs text-[#71717A] truncate">
+                            {rel.artistName} · {rel.type} ·{' '}
+                            <span className={rel.status === 'draft' ? 'text-amber-400' : 'text-emerald-400'}>
+                              {rel.status}
+                            </span>
+                          </p>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openEditRelease(rel)}
+                        className="p-1.5 rounded text-[#A1A1AA] hover:text-white"
+                        aria-label={`Edit ${rel.title}`}
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void removeRelease(rel.id)}
+                        className="p-1.5 rounded text-[#A1A1AA] hover:text-red-400"
+                        aria-label={`Delete ${rel.title}`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {activeRelease && (
+                <div className="space-y-6 p-5 sm:p-6 rounded-2xl bg-[#111115] border border-white/[0.07]">
+                  <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-white/[0.06]">
+                    <div>
+                      <h3 className="font-display text-xl font-bold text-[#F4F3EF]">
+                        {activeRelease.title} — Tracks
+                      </h3>
+                      <p className="text-xs text-[#71717A]">
+                        Drag rows to reorder · Upload MP3, WAV, M4A, or FLAC files
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void upsertRelease(
+                            {
+                              ...activeRelease,
+                              status: activeRelease.status === 'published' ? 'draft' : 'published',
+                            },
+                            false,
+                          )
+                        }
+                        className="px-3 py-1.5 rounded-lg text-xs font-medium bg-white/[0.07] text-[#F4F3EF] hover:bg-white/[0.12]"
+                      >
+                        {activeRelease.status === 'published' ? 'Unpublish to draft' : 'Publish release'}
+                      </button>
+                      <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--accent)] text-[#09090B] cursor-pointer">
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>Upload audio files</span>
+                        <input
+                          type="file"
+                          multiple
+                          accept=".mp3,.wav,.m4a,.flac,audio/*"
+                          className="hidden"
+                          onChange={(e) => void handleAudioFilesSelected(e.target.files)}
+                        />
+                      </label>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    {activeReleaseTracks.length === 0 ? (
+                      <p className="py-8 text-center text-xs text-[#71717A]">
+                        No tracks uploaded yet. Add one below or select multiple audio files above.
+                      </p>
+                    ) : (
+                      activeReleaseTracks.map((t, idx) => (
+                        <div
+                          key={t.id}
+                          draggable
+                          onDragStart={() => setDragTrackId(t.id)}
+                          onDragOver={(e) => e.preventDefault()}
+                          onDrop={() => void handleDropTrack(t.id)}
+                          className="flex items-center gap-3 px-3 py-2.5 rounded-lg bg-[#09090B] border border-white/[0.06] cursor-move hover:border-white/[0.14]"
+                        >
+                          <GripVertical className="w-4 h-4 text-[#71717A] shrink-0" />
+                          <span className="font-mono-tabular text-xs text-[#71717A] w-5">
+                            {idx + 1}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-sm font-medium text-[#F4F3EF] truncate">{t.title}</p>
+                            <p className="text-[11px] text-[#71717A] truncate">
+                              {t.status}
+                              {t.credits ? ` · ${t.credits}` : ''}
+                            </p>
+                          </div>
+                          <span className="font-mono-tabular text-xs text-[#A1A1AA]">
+                            {formatDuration(t.duration)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingTrackId(t.id);
+                              setTrackTitle(t.title);
+                              setTrackFeatured(t.featuredArtists.join(', '));
+                              setTrackCredits(t.credits);
+                              setTrackBpm(t.bpm);
+                              setTrackDuration(t.duration);
+                              setTrackAudioUrl(t.audioUrl);
+                              setTrackStatus(t.status);
+                            }}
+                            className="p-1.5 text-[#A1A1AA] hover:text-white"
+                            aria-label={`Edit ${t.title}`}
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void removeTrack(t.id)}
+                            className="p-1.5 text-[#A1A1AA] hover:text-red-400"
+                            aria-label={`Delete ${t.title}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))
+                    )}
+                  </div>
+
+                  <form
+                    onSubmit={(e) => void submitTrack(e)}
+                    className="pt-5 border-t border-white/[0.06] space-y-3"
+                  >
+                    <p className="text-xs font-semibold text-[#F4F3EF] flex items-center gap-2">
+                      <Music2 className="w-3.5 h-3.5 text-[var(--accent)]" />
+                      <span>{editingTrackId ? 'Edit track metadata' : 'Add track'}</span>
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                      <input
+                        required
+                        value={trackTitle}
+                        onChange={(e) => setTrackTitle(e.target.value)}
+                        placeholder="Track title"
+                        className="px-3 py-2 rounded-lg bg-[#09090B] border border-white/[0.1] text-[#F4F3EF]"
+                      />
+                      <input
+                        value={trackFeatured}
+                        onChange={(e) => setTrackFeatured(e.target.value)}
+                        placeholder="Featured artists"
+                        className="px-3 py-2 rounded-lg bg-[#09090B] border border-white/[0.1] text-[#F4F3EF]"
+                      />
+                      <input
+                        value={trackCredits}
+                        onChange={(e) => setTrackCredits(e.target.value)}
+                        placeholder="Production credits"
+                        className="px-3 py-2 rounded-lg bg-[#09090B] border border-white/[0.1] text-[#F4F3EF]"
+                      />
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="number"
+                          min={0}
+                          value={trackDuration}
+                          onChange={(e) => setTrackDuration(Number(e.target.value))}
+                          placeholder="Sec"
+                          className="w-20 px-2.5 py-2 rounded-lg bg-[#09090B] border border-white/[0.1] text-[#F4F3EF] font-mono-tabular"
+                        />
+                        <select
+                          value={trackStatus}
+                          onChange={(e) => setTrackStatus(e.target.value as PublishStatus)}
+                          className="flex-1 px-2.5 py-2 rounded-lg bg-[#09090B] border border-white/[0.1] text-[#F4F3EF]"
+                        >
+                          <option value="published">Published</option>
+                          <option value="draft">Draft</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <input
+                        value={trackAudioUrl}
+                        onChange={(e) => setTrackAudioUrl(e.target.value)}
+                        placeholder="Audio file URL (or upload below)"
+                        className="flex-1 min-w-[200px] px-3 py-2 rounded-lg bg-[#09090B] border border-white/[0.1] text-[#F4F3EF]"
+                      />
+                      <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-[#F4F3EF] cursor-pointer whitespace-nowrap">
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>Upload audio</span>
+                        <input
+                          type="file"
+                          accept=".mp3,.wav,.m4a,.flac,audio/*"
+                          className="hidden"
+                          onChange={(e) => void handleAudioFilesSelected(e.target.files)}
+                        />
+                      </label>
+                      <button
+                        type="submit"
+                        className="px-4 py-2 rounded-lg font-semibold bg-[#F4F3EF] text-[#09090B] hover:bg-white"
+                      >
+                        {editingTrackId ? 'Save track' : 'Add track'}
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 2: Artists */}
+      {tab === 'artists' && (
+        <div className="space-y-6">
+          <div className="flex items-center justify-between">
+            <h2 className="font-display text-xl font-bold text-[#F4F3EF]">Your Artists</h2>
+            <button
+              type="button"
+              onClick={() => {
+                setArtistEditing(null);
+                setArtistName('');
+                setArtistOrigin('');
+                setArtistBio('');
+                setArtistAvatar('');
+                setArtistBanner('');
+                setArtistAccent('#D49B4B');
+                setArtFormOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-[#F4F3EF] text-[#09090B] hover:bg-white"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Add artist</span>
+            </button>
+          </div>
+
+          {artFormOpen && (
+            <form
+              onSubmit={(e) => void submitArtist(e)}
+              className="p-6 rounded-2xl bg-[#111115] border border-white/[0.1] space-y-4"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+                <input
+                  required
+                  value={artistName}
+                  onChange={(e) => setArtistName(e.target.value)}
+                  placeholder="Artist name"
+                  className="px-3 py-2 rounded-lg bg-[#09090B] border border-white/[0.1] text-[#F4F3EF]"
+                />
+                <input
+                  value={artistOrigin}
+                  onChange={(e) => setArtistOrigin(e.target.value)}
+                  placeholder="Origin city (optional)"
+                  className="px-3 py-2 rounded-lg bg-[#09090B] border border-white/[0.1] text-[#F4F3EF]"
+                />
+                <input
+                  type="color"
+                  value={artistAccent}
+                  onChange={(e) => setArtistAccent(e.target.value)}
+                  className="h-9 w-full rounded-lg bg-[#09090B] border border-white/[0.1] cursor-pointer"
+                />
+              </div>
+              <textarea
+                rows={3}
+                value={artistBio}
+                onChange={(e) => setArtistBio(e.target.value)}
+                placeholder="Artist biography (optional)"
+                className="w-full px-3 py-2 rounded-lg bg-[#09090B] border border-white/[0.1] text-xs text-[#F4F3EF]"
+              />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                <div className="flex gap-2">
+                  <input
+                    value={artistAvatar}
+                    onChange={(e) => setArtistAvatar(e.target.value)}
+                    placeholder="Profile image URL"
+                    className="flex-1 px-3 py-2 rounded-lg bg-[#09090B] border border-white/[0.1] text-[#F4F3EF]"
+                  />
+                  <label className="px-3 py-2 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] cursor-pointer whitespace-nowrap">
+                    Upload
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) void handleFileUpload(f, 'artwork', setArtistAvatar);
+                      }}
+                    />
+                  </label>
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    value={artistBanner}
+                    onChange={(e) => setArtistBanner(e.target.value)}
+                    placeholder="Banner image URL"
+                    className="flex-1 px-3 py-2 rounded-lg bg-[#09090B] border border-white/[0.1] text-[#F4F3EF]"
+                  />
+                  <label className="px-3 py-2 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] cursor-pointer whitespace-nowrap">
+                    Upload
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) void handleFileUpload(f, 'artwork', setArtistBanner);
+                      }}
+                    />
+                  </label>
+                </div>
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-lg text-xs font-semibold bg-[var(--accent)] text-[#09090B]"
+                >
+                  {artistEditing ? 'Update artist' : 'Create artist'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setArtFormOpen(false)}
+                  className="px-4 py-2 text-xs text-[#A1A1AA] hover:text-white"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          )}
+
+          {myArtists.length === 0 && !artFormOpen ? (
+            <div className="py-16 px-6 rounded-2xl bg-[#111115] border border-white/[0.06] text-center space-y-2">
+              <p className="font-display text-lg font-semibold text-[#F4F3EF]">No artist profiles yet</p>
+              <p className="text-xs text-[#71717A]">
+                Add an artist profile to start publishing releases under that name.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {myArtists.map((artist) => (
+                <div
+                  key={artist.id}
+                  className="flex items-center gap-4 p-4 rounded-xl bg-[#111115] border border-white/[0.06]"
+                >
+                  <div className="w-16 h-16 rounded-xl overflow-hidden shrink-0">
+                    <MediaImage src={artist.avatarUrl} alt={artist.name} accentColor={artist.accentColor} />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="font-display text-lg font-bold text-[#F4F3EF] truncate">{artist.name}</p>
+                    <p className="text-xs text-[#71717A] truncate">{artist.origin}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setArtistEditing(artist);
+                      setArtistName(artist.name);
+                      setArtistOrigin(artist.origin);
+                      setArtistBio(artist.bio);
+                      setArtistAvatar(artist.avatarUrl);
+                      setArtistBanner(artist.bannerUrl);
+                      setArtistAccent(artist.accentColor);
+                      setArtFormOpen(true);
+                    }}
+                    className="p-2 text-[#A1A1AA] hover:text-white"
+                  >
+                    <Pencil className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void removeArtist(artist.id)}
+                    className="p-2 text-[#A1A1AA] hover:text-red-400"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 3: Artwork Gallery */}
+      {tab === 'artwork' && (
+        <div className="space-y-6">
+          <form
+            onSubmit={(e) => void submitGalleryArtwork(e)}
+            className="p-6 rounded-2xl bg-[#111115] border border-white/[0.08] space-y-4"
+          >
+            <h2 className="font-display text-lg font-bold text-[#F4F3EF]">Upload Artwork</h2>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+              <input
+                required
+                value={galleryTitle}
+                onChange={(e) => setGalleryTitle(e.target.value)}
+                placeholder="Artwork title"
+                className="px-3 py-2 rounded-lg bg-[#09090B] border border-white/[0.1] text-[#F4F3EF]"
+              />
+              <select
+                value={galleryCategory}
+                onChange={(e) => setGalleryCategory(e.target.value as ArtworkCategory)}
+                className="px-3 py-2 rounded-lg bg-[#09090B] border border-white/[0.1] text-[#F4F3EF]"
+              >
+                <option value="album-cover">Album Cover</option>
+                <option value="single-cover">Single Cover</option>
+                <option value="alternative-cover">Alternative Cover</option>
+                <option value="cd-artwork">CD Artwork</option>
+                <option value="poster">Promotional Poster</option>
+                <option value="unreleased">Unreleased Artwork</option>
+              </select>
+              <select
+                value={galleryArtistId}
+                onChange={(e) => setGalleryArtistId(e.target.value)}
+                className="px-3 py-2 rounded-lg bg-[#09090B] border border-white/[0.1] text-[#F4F3EF]"
+              >
+                <option value="">No artist link</option>
+                {artists.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={galleryReleaseId}
+                onChange={(e) => setGalleryReleaseId(e.target.value)}
+                className="px-3 py-2 rounded-lg bg-[#09090B] border border-white/[0.1] text-[#F4F3EF]"
+              >
+                <option value="">No release link</option>
+                {releases.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.title}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="flex flex-wrap gap-2 text-xs">
+              <input
+                required
+                value={galleryImageUrl}
+                onChange={(e) => setGalleryImageUrl(e.target.value)}
+                placeholder="Image URL or upload file"
+                className="flex-1 min-w-[220px] px-3 py-2 rounded-lg bg-[#09090B] border border-white/[0.1] text-[#F4F3EF]"
+              />
+              <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] cursor-pointer whitespace-nowrap">
+                <ImagePlus className="w-3.5 h-3.5" />
+                <span>Upload image</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void handleFileUpload(f, 'artwork', setGalleryImageUrl);
+                  }}
+                />
+              </label>
+              <select
+                value={galleryStatus}
+                onChange={(e) => setGalleryStatus(e.target.value as PublishStatus)}
+                className="px-3 py-2 rounded-lg bg-[#09090B] border border-white/[0.1] text-[#F4F3EF]"
+              >
+                <option value="published">Published</option>
+                <option value="draft">Draft</option>
+              </select>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-lg font-semibold bg-[var(--accent)] text-[#09090B]"
+              >
+                Save artwork
+              </button>
+            </div>
+            <input
+              value={galleryDesc}
+              onChange={(e) => setGalleryDesc(e.target.value)}
+              placeholder="Caption or credits (optional)"
+              className="w-full px-3 py-2 rounded-lg bg-[#09090B] border border-white/[0.1] text-xs text-[#F4F3EF]"
+            />
+          </form>
+
+          {myArtworks.length === 0 ? (
+            <div className="py-12 px-6 rounded-2xl bg-[#111115] border border-white/[0.06] text-center">
+              <p className="text-xs text-[#71717A]">No artwork uploaded by you yet.</p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
+              {myArtworks.map((art: Artwork) => (
+                <div
+                  key={art.id}
+                  className="rounded-xl overflow-hidden bg-[#111115] border border-white/[0.06] flex flex-col"
+                >
+                  <div className="aspect-square bg-[#17171C]">
+                    <MediaImage src={art.imageUrl} alt={art.title} />
+                  </div>
+                  <div className="p-3 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-xs font-medium text-[#F4F3EF] truncate">{art.title}</p>
+                      <p className="text-[11px] text-[#71717A] capitalize truncate">
+                        {art.category.replace('-', ' ')} · {art.status}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void removeArtwork(art.id)}
+                      className="p-1.5 text-[#71717A] hover:text-red-400 shrink-0"
+                      aria-label={`Delete ${art.title}`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
