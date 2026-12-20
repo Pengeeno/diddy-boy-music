@@ -107,6 +107,37 @@ export function uploadMediaFile(
   });
 }
 
+export function describeStorageError(error: unknown): string {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '')
+      : '';
+  const msg = error instanceof Error ? error.message : String(error || '');
+
+  switch (code) {
+    case 'storage/unauthorized':
+      return 'Permission denied (storage/unauthorized). Publish storage.rules in Firebase Console → Storage → Rules and confirm your email is verified.';
+    case 'storage/bucket-not-found':
+    case 'storage/no-default-bucket':
+      return 'Bucket not found. Enable Firebase Storage for project core-airfoil-rskhn in Firebase Console → Storage.';
+    case 'storage/unauthenticated':
+      return 'Not signed in (storage/unauthenticated). Sign in again and retry.';
+    case 'storage/quota-exceeded':
+      return 'Storage quota exceeded (storage/quota-exceeded).';
+    case 'storage/retry-limit-exceeded':
+      return 'Upload timed out (storage/retry-limit-exceeded). Check your connection and try a smaller file.';
+    case 'storage/canceled':
+      return 'Upload was canceled.';
+    case 'storage/invalid-format':
+    case 'storage/invalid-checksum':
+      return `Invalid file upload (${code}). Try re-selecting the file.`;
+    case 'storage/unknown':
+      return 'Storage error (storage/unknown). Confirm Firebase Storage is enabled (core-airfoil-rskhn.firebasestorage.app) and CORS/rules allow uploads.';
+    default:
+      return code ? `${code}: ${msg || 'Upload failed.'}` : msg || 'Upload failed.';
+  }
+}
+
 // --- Audio Metadata Detection ---
 export function detectAudioDuration(file: File): Promise<number> {
   return new Promise((resolve) => {

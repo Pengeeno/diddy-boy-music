@@ -12,7 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { useMusic } from '../context/MusicContext';
-import { uploadMediaFile } from '../lib/firestoreService';
+import { describeStorageError, uploadMediaFile } from '../lib/firestoreService';
 import { formatPlays, formatReleaseDate, formatTotalDuration } from '../types/music';
 import { MediaImage } from '../components/MediaImage';
 import { TrackRow } from '../components/TrackRow';
@@ -126,12 +126,9 @@ export function ReleasePage({ releaseId }: { releaseId: string }) {
       setCoverModalOpen(false);
     } catch (err) {
       console.error('Cover upload failed:', err);
-      const msg =
-        err instanceof Error
-          ? err.message
-          : 'Upload failed. Check Firebase Storage setup and try again.';
+      const msg = describeStorageError(err);
       setCoverError(msg);
-      notify('Could not upload album cover', 'error');
+      notify(msg, 'error');
     } finally {
       setUploadPct(null);
       setSavingCover(false);

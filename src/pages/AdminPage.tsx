@@ -13,6 +13,7 @@ import {
 import { useMusic } from '../context/MusicContext';
 import {
   cleanTrackTitleFromFile,
+  describeStorageError,
   detectAudioDuration,
   uploadMediaFile,
 } from '../lib/firestoreService';
@@ -191,7 +192,7 @@ export function AdminPage() {
       notify(`Uploaded ${file.name}`, 'success');
     } catch (err) {
       console.error('Upload failed:', err);
-      notify('Upload failed. Ensure Firebase Storage is enabled for this project.', 'error');
+      notify(describeStorageError(err), 'error');
     } finally {
       setTimeout(() => {
         setUploadPct(null);
@@ -219,8 +220,9 @@ export function AdminPage() {
       setUploadPct(0);
       try {
         uploadedUrl = await uploadMediaFile(file, 'audio', user.uid, setUploadPct);
-      } catch {
-        notify(`Could not upload ${file.name}`, 'error');
+      } catch (err) {
+        console.error('Upload failed:', err);
+        notify(`${file.name}: ${describeStorageError(err)}`, 'error');
         continue;
       }
       const newTrack: Track = {
