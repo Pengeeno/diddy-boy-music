@@ -622,6 +622,62 @@ export function MusicProvider({ children }: { children: ReactNode }) {
     setCurrentTime(seconds);
   }, []);
 
+  // Lock-screen & hardware media controls (iOS, Android, Bluetooth, desktop media keys)
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    if (!currentTrack) {
+      navigator.mediaSession.metadata = null;
+      navigator.mediaSession.playbackState = 'none';
+      return;
+    }
+
+    const artwork = currentTrack.coverUrl
+      ? [{ src: currentTrack.coverUrl, sizes: '512x512', type: 'image/png' }]
+      : [{ src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png' }];
+
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: currentTrack.title,
+        artist: currentTrack.artistName,
+        album: currentTrack.releaseTitle || 'diddyboy music',
+        artwork,
+      });
+    } catch {
+      // Ignore if MediaMetadata is unavailable
+    }
+
+    navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
+
+    const setAction = (
+      action: MediaSessionAction,
+      handler: MediaSessionActionHandler | null,
+    ) => {
+      try {
+        navigator.mediaSession.setActionHandler(action, handler);
+      } catch {
+        // Unsupported action on current platform
+      }
+    };
+
+    setAction('play', () => {
+      void togglePlayPause();
+    });
+    setAction('pause', () => {
+      void togglePlayPause();
+    });
+    setAction('previoustrack', () => {
+      void playPrevious();
+    });
+    setAction('nexttrack', () => {
+      void playNext();
+    });
+    setAction('seekto', (details) => {
+      if (typeof details.seekTime === 'number') {
+        seekTo(details.seekTime);
+      }
+    });
+  }, [currentTrack, isPlaying, togglePlayPause, playPrevious, playNext, seekTo]);
+
   const setVolume = useCallback((vol: number) => {
     const clamped = Math.max(0, Math.min(1, vol));
     setVolumeState(clamped);

@@ -61,7 +61,7 @@ export function PlayerBar() {
   return (
     <footer
       aria-label="Audio Player"
-      className="fixed bottom-0 inset-x-0 z-40 h-[72px] lg:h-[84px] bg-[#0D0D11]/95 backdrop-blur-xl border-t border-white/[0.08]"
+      className="fixed bottom-0 inset-x-0 z-40 h-[calc(72px+env(safe-area-inset-bottom))] pb-[env(safe-area-inset-bottom)] lg:h-[84px] lg:pb-0 bg-[#0D0D11]/95 backdrop-blur-xl border-t border-white/[0.08]"
     >
       {/* Top hairline progress track for mobile precision */}
       <div className="lg:hidden absolute top-0 inset-x-0 h-[2px] bg-white/10">
@@ -129,7 +129,7 @@ export function PlayerBar() {
 
         {/* Center: Transport & Seek */}
         <div className="flex flex-col items-end lg:items-center justify-center gap-1.5">
-          <div className="flex items-center gap-1.5 sm:gap-3">
+          <div className="flex items-center gap-0.5 sm:gap-2 lg:gap-3">
             <button
               type="button"
               onClick={toggleShuffle}
@@ -140,6 +140,22 @@ export function PlayerBar() {
               aria-pressed={shuffle}
             >
               <Shuffle className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setQueueOpen(false);
+                setEffectsOpen(!effectsOpen);
+              }}
+              className={`lg:hidden p-2 rounded-full transition-colors ${
+                effectsOpen || fxActive
+                  ? 'text-[var(--accent)] bg-[var(--accent-soft)]'
+                  : 'text-[#A1A1AA] hover:text-[#F4F3EF]'
+              }`}
+              aria-label="Toggle audio effects"
+            >
+              <SlidersHorizontal className="w-4 h-4" />
             </button>
 
             <button
@@ -172,6 +188,22 @@ export function PlayerBar() {
               aria-label="Next track"
             >
               <SkipForward className="w-4 h-4 fill-current" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setEffectsOpen(false);
+                setQueueOpen(!queueOpen);
+              }}
+              className={`lg:hidden p-2 rounded-full transition-colors ${
+                queueOpen
+                  ? 'text-[var(--accent)] bg-[var(--accent-soft)]'
+                  : 'text-[#A1A1AA] hover:text-[#F4F3EF]'
+              }`}
+              aria-label="Toggle upcoming queue"
+            >
+              <ListMusic className="w-4 h-4" />
             </button>
 
             <button

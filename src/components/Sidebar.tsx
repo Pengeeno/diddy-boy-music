@@ -15,6 +15,7 @@ import { useState } from 'react';
 import { useMusic } from '../context/MusicContext';
 import type { AppRoute } from '../types/music';
 import { MediaImage } from './MediaImage';
+import { PWAInstallButton } from './PWAInstallButton';
 
 export function Sidebar() {
   const { route, navigate, artists, user, isAdmin, openAuthModal, signOutUser } = useMusic();
@@ -174,7 +175,8 @@ export function Sidebar() {
       </nav>
 
       {/* Account Footer */}
-      <div className="p-3 border-t border-white/[0.06] space-y-2">
+      <div className="p-3 border-t border-white/[0.06] space-y-2 pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
+        <PWAInstallButton />
         {user ? (
           <div className="flex items-center gap-2.5 px-2.5 py-2 rounded-lg bg-white/[0.03]">
             <div className="w-8 h-8 rounded-full overflow-hidden shrink-0 bg-white/10">
@@ -240,7 +242,7 @@ export function Sidebar() {
 
   return (
     <>
-      <header className="lg:hidden sticky top-0 z-30 h-14 px-4 bg-[#09090B]/90 backdrop-blur-md border-b border-white/[0.06] flex items-center justify-between">
+      <header className="lg:hidden sticky top-0 z-30 h-[calc(3.5rem+env(safe-area-inset-top))] pt-[env(safe-area-inset-top)] px-4 bg-[#09090B]/90 backdrop-blur-md border-b border-white/[0.06] flex items-center justify-between">
         <button
           type="button"
           onClick={() => setMobileOpen(true)}

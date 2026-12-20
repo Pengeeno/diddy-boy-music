@@ -11,7 +11,7 @@ export function QueueDrawer() {
 
   return (
     <div
-      className="fixed bottom-[84px] right-4 z-50 w-[340px] max-w-[calc(100vw-2rem)] bg-[#111115] border border-white/[0.1] rounded-2xl shadow-2xl overflow-hidden animate-fade-up"
+      className="fixed bottom-[calc(84px+env(safe-area-inset-bottom))] lg:bottom-[84px] right-4 z-50 w-[340px] max-w-[calc(100vw-2rem)] bg-[#111115] border border-white/[0.1] rounded-2xl shadow-2xl overflow-hidden animate-fade-up"
       role="dialog"
       aria-label="Upcoming Queue"
     >

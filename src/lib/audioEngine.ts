@@ -391,6 +391,11 @@ export interface AudioProgressSnapshot {
 export class VesperAudioEngine {
   private ctx: AudioContext | null = null;
   private audioEl: HTMLAudioElement | null = null;
+  private directAudioEl: HTMLAudioElement | null = null;
+  private fileElMode: 'fx' | 'direct' = 'fx';
+  private corsBlockedOrigins = new Set<string>();
+  private loadRequestId = 0;
+  private isTryingFxFallback = false;
   private mediaSource: MediaElementAudioSourceNode | null = null;
   private inputGain: GainNode | null = null;
   private pitchShifter: RealtimePitchShifter | null = null;
@@ -483,7 +488,7 @@ export class VesperAudioEngine {
     this.masterGain.connect(this.analyser);
     this.analyser.connect(ctx.destination);
 
-    // Reusable HTMLAudioElement for real uploaded files
+    // Reusable crossOrigin HTMLAudioElement routed through Web Audio API for full FX
     const audioEl = new Audio();
     audioEl.crossOrigin = 'anonymous';
     audioEl.preload = 'metadata';
@@ -491,14 +496,14 @@ export class VesperAudioEngine {
     (audioEl as HTMLAudioElement & { webkitPreservesPitch?: boolean }).webkitPreservesPitch = true;
 
     audioEl.addEventListener('ended', () => {
-      if (this.mode === 'file') {
+      if (this.mode === 'file' && this.fileElMode === 'fx') {
         this.isPlaying = false;
         this.onEndedCb?.();
       }
     });
 
     audioEl.addEventListener('timeupdate', () => {
-      if (this.mode === 'file') {
+      if (this.mode === 'file' && this.fileElMode === 'fx') {
         this.onProgressCb?.({
           currentTime: audioEl.currentTime || 0,
           duration: Number.isFinite(audioEl.duration) ? audioEl.duration : 0,
@@ -507,17 +512,67 @@ export class VesperAudioEngine {
     });
 
     audioEl.addEventListener('error', () => {
-      if (this.mode === 'file' && audioEl.src) {
-        this.onErrorCb?.('Could not decode or stream this audio file. Check format or CORS permissions.');
+      // Suppress transient errors while loadAndPlay falls back to directAudioEl
+      if (this.isTryingFxFallback) return;
+      if (this.mode === 'file' && this.fileElMode === 'fx' && audioEl.src) {
+        this.isPlaying = false;
+        this.onErrorCb?.('Could not decode or stream this audio file.');
+      }
+    });
+
+    // Direct HTMLAudioElement fallback (no crossOrigin) so files play even without bucket CORS
+    const directAudioEl = new Audio();
+    directAudioEl.preload = 'metadata';
+    directAudioEl.preservesPitch = true;
+    (directAudioEl as HTMLAudioElement & { webkitPreservesPitch?: boolean }).webkitPreservesPitch =
+      true;
+    directAudioEl.volume = this.muted ? 0 : this.volume;
+    directAudioEl.muted = this.muted;
+
+    directAudioEl.addEventListener('ended', () => {
+      if (this.mode === 'file' && this.fileElMode === 'direct') {
+        this.isPlaying = false;
+        this.onEndedCb?.();
+      }
+    });
+
+    directAudioEl.addEventListener('timeupdate', () => {
+      if (this.mode === 'file' && this.fileElMode === 'direct') {
+        this.onProgressCb?.({
+          currentTime: directAudioEl.currentTime || 0,
+          duration: Number.isFinite(directAudioEl.duration) ? directAudioEl.duration : 0,
+        });
+      }
+    });
+
+    directAudioEl.addEventListener('error', () => {
+      if (this.mode === 'file' && this.fileElMode === 'direct' && directAudioEl.src) {
+        this.isPlaying = false;
+        this.onErrorCb?.(
+          'Could not play this audio file. Check that the uploaded file is a valid MP3, WAV, M4A, or FLAC.',
+        );
       }
     });
 
     this.audioEl = audioEl;
+    this.directAudioEl = directAudioEl;
     this.mediaSource = ctx.createMediaElementSource(audioEl);
     this.mediaSource.connect(this.inputGain);
 
     this.applyEffects(this.effects);
     return ctx;
+  }
+
+  private getActiveFileEl(): HTMLAudioElement | null {
+    return this.fileElMode === 'direct' ? this.directAudioEl : this.audioEl;
+  }
+
+  private getUrlOrigin(url: string): string {
+    try {
+      return new URL(url, window.location.href).origin;
+    } catch {
+      return '';
+    }
   }
 
   subscribe(handlers: {
@@ -585,27 +640,76 @@ export class VesperAudioEngine {
     sampleSynthPreset?: string;
     duration: number;
   }): Promise<void> {
+    const reqId = ++this.loadRequestId;
     const ctx = this.ensureGraph();
     this.stopSampleSource();
-    if (this.audioEl) {
-      this.audioEl.pause();
-    }
+    if (this.audioEl) this.audioEl.pause();
+    if (this.directAudioEl) this.directAudioEl.pause();
 
     if (track.audioUrl) {
       this.mode = 'file';
-      if (!this.audioEl) return;
-      if (this.audioEl.src !== track.audioUrl) {
-        this.audioEl.src = track.audioUrl;
+      const origin = this.getUrlOrigin(track.audioUrl);
+      const shouldTryFx = Boolean(this.audioEl && (!origin || !this.corsBlockedOrigins.has(origin)));
+
+      const playDirect = async (): Promise<void> => {
+        if (reqId !== this.loadRequestId || !this.directAudioEl) return;
+        this.fileElMode = 'direct';
+        if (this.directAudioEl.src !== track.audioUrl) {
+          this.directAudioEl.src = track.audioUrl;
+        }
+        this.directAudioEl.currentTime = 0;
+        this.directAudioEl.volume = this.muted ? 0 : this.volume;
+        this.directAudioEl.muted = this.muted;
+        this.applyEffects(this.effects);
+        try {
+          await this.directAudioEl.play();
+          if (reqId === this.loadRequestId) this.isPlaying = true;
+        } catch (err) {
+          if (reqId !== this.loadRequestId) return;
+          this.isPlaying = false;
+          const name = err instanceof DOMException ? err.name : '';
+          if (name === 'AbortError') return;
+          if (name === 'NotAllowedError') {
+            throw new Error('Playback paused by browser policy. Press play again to start audio.');
+          }
+          throw new Error(
+            'Could not play this audio file. Check that the file is a valid MP3, WAV, M4A, or FLAC.',
+          );
+        }
+      };
+
+      if (shouldTryFx && this.audioEl) {
+        this.fileElMode = 'fx';
+        this.isTryingFxFallback = true;
+        if (this.audioEl.src !== track.audioUrl) {
+          this.audioEl.src = track.audioUrl;
+        }
+        this.audioEl.currentTime = 0;
+        this.applyEffects(this.effects);
+        try {
+          await this.audioEl.play();
+          this.isTryingFxFallback = false;
+          if (reqId === this.loadRequestId) this.isPlaying = true;
+          return;
+        } catch (err) {
+          this.isTryingFxFallback = false;
+          if (reqId !== this.loadRequestId) return;
+          const name = err instanceof DOMException ? err.name : '';
+          if (name === 'AbortError') return;
+          if (name === 'NotAllowedError') {
+            this.isPlaying = false;
+            throw new Error('Playback paused by browser policy. Press play again to start audio.');
+          }
+          // CORS or crossOrigin load failure: remember origin and seamlessly fall back to direct playback
+          if (origin && origin !== window.location.origin) {
+            this.corsBlockedOrigins.add(origin);
+          }
+          await playDirect();
+          return;
+        }
       }
-      this.audioEl.currentTime = 0;
-      this.applyEffects(this.effects);
-      try {
-        await this.audioEl.play();
-        this.isPlaying = true;
-      } catch {
-        this.isPlaying = false;
-        this.onErrorCb?.('Playback paused by browser policy. Press play again to start audio.');
-      }
+
+      await playDirect();
       return;
     }
 
@@ -644,9 +748,10 @@ export class VesperAudioEngine {
 
   async play(): Promise<void> {
     const ctx = this.ensureGraph();
-    if (this.mode === 'file' && this.audioEl && this.audioEl.src) {
+    const activeEl = this.getActiveFileEl();
+    if (this.mode === 'file' && activeEl && activeEl.src) {
       try {
-        await this.audioEl.play();
+        await activeEl.play();
         this.isPlaying = true;
       } catch {
         this.isPlaying = false;
@@ -671,18 +776,20 @@ export class VesperAudioEngine {
 
   pause(): void {
     this.isPlaying = false;
-    if (this.mode === 'file' && this.audioEl) {
-      this.audioEl.pause();
+    if (this.mode === 'file') {
+      this.audioEl?.pause();
+      this.directAudioEl?.pause();
     }
     this.stopSampleSource();
   }
 
   seek(seconds: number): void {
     const clamped = Math.max(0, seconds);
-    if (this.mode === 'file' && this.audioEl) {
-      const max = Number.isFinite(this.audioEl.duration) ? this.audioEl.duration : clamped;
-      this.audioEl.currentTime = Math.min(clamped, max);
-      this.onProgressCb?.({ currentTime: this.audioEl.currentTime, duration: max });
+    const activeEl = this.getActiveFileEl();
+    if (this.mode === 'file' && activeEl) {
+      const max = Number.isFinite(activeEl.duration) ? activeEl.duration : clamped;
+      activeEl.currentTime = Math.min(clamped, max);
+      this.onProgressCb?.({ currentTime: activeEl.currentTime, duration: max });
       return;
     }
 
@@ -702,12 +809,19 @@ export class VesperAudioEngine {
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.setTargetAtTime(this.muted ? 0 : this.volume, this.ctx.currentTime, 0.02);
     }
+    if (this.directAudioEl) {
+      this.directAudioEl.volume = this.muted ? 0 : this.volume;
+    }
   }
 
   setMuted(muted: boolean): void {
     this.muted = muted;
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.setTargetAtTime(this.muted ? 0 : this.volume, this.ctx.currentTime, 0.02);
+    }
+    if (this.directAudioEl) {
+      this.directAudioEl.muted = this.muted;
+      this.directAudioEl.volume = this.muted ? 0 : this.volume;
     }
   }
 
@@ -722,6 +836,14 @@ export class VesperAudioEngine {
     if (this.audioEl) {
       this.audioEl.playbackRate = speed;
       this.audioEl.preservesPitch = true;
+    }
+    if (this.directAudioEl) {
+      this.directAudioEl.playbackRate = speed;
+      const keepPitch = Math.abs(pitch) < 0.01;
+      this.directAudioEl.preservesPitch = keepPitch;
+      (
+        this.directAudioEl as HTMLAudioElement & { webkitPreservesPitch?: boolean }
+      ).webkitPreservesPitch = keepPitch;
     }
     if (this.activeSampleSource && this.ctx) {
       this.activeSampleSource.playbackRate.setTargetAtTime(speed, this.ctx.currentTime, 0.03);
@@ -756,6 +878,10 @@ export class VesperAudioEngine {
     if (this.audioEl) {
       this.audioEl.pause();
       this.audioEl.src = '';
+    }
+    if (this.directAudioEl) {
+      this.directAudioEl.pause();
+      this.directAudioEl.src = '';
     }
     if (this.ctx) {
       void this.ctx.close();
