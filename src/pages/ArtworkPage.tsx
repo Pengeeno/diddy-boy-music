@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { ArrowUpRight, Loader2, RefreshCw } from 'lucide-react';
+import { ArrowUpRight, Loader2, RefreshCw, Trash2 } from 'lucide-react';
 import { useMusic } from '../context/MusicContext';
 import type { Artwork, ArtworkCategory } from '../types/music';
 import { MediaImage } from '../components/MediaImage';
@@ -22,21 +22,50 @@ export function ArtworkPage() {
     releases,
     tracks,
     upsertArtwork,
+    removeArtwork,
     setLightboxArtwork,
     notify,
     navigate,
   } = useMusic();
   const [category, setCategory] = useState<'all' | ArtworkCategory>('all');
   const [syncing, setSyncing] = useState(false);
+  const [cleaning, setCleaning] = useState(false);
 
-  const { combinedArtworks, unsyncedArtworks } = useMemo(() => {
-    const seenIds = new Set(artworks.map((a) => a.id));
-    const seenUrlsByRelease = new Set(
-      artworks
-        .filter((a) => a.imageUrl)
-        .map((a) => `${a.releaseId}::${a.imageUrl.trim()}`),
-    );
+  const { combinedArtworks, unsyncedArtworks, duplicateTrackArtworks } = useMemo(() => {
     const releaseMap = new Map(releases.map((r) => [r.id, r]));
+
+    // Prefer release/manual artworks over auto-created per-track copies (trk-cover-*)
+    const sortedArtworks = [...artworks].sort((a, b) => {
+      const aIsTrk = a.id.startsWith('trk-cover-') ? 1 : 0;
+      const bIsTrk = b.id.startsWith('trk-cover-') ? 1 : 0;
+      return aIsTrk - bIsTrk;
+    });
+
+    const dedupedStored: Artwork[] = [];
+    const duplicates: Artwork[] = [];
+    const seenIds = new Set<string>();
+    const seenUrlsByRelease = new Set<string>();
+
+    for (const a of sortedArtworks) {
+      const url = a.imageUrl?.trim() || '';
+      const key = a.releaseId && url ? `${a.releaseId}::${url}` : '';
+      const rel = a.releaseId ? releaseMap.get(a.releaseId) : undefined;
+      const matchesReleaseCover = Boolean(
+        a.id.startsWith('trk-cover-') && rel && rel.coverUrl?.trim() === url,
+      );
+
+      if ((key && seenUrlsByRelease.has(key)) || matchesReleaseCover) {
+        if (a.id.startsWith('trk-cover-')) {
+          duplicates.push(a);
+        }
+        continue;
+      }
+
+      seenIds.add(a.id);
+      if (key) seenUrlsByRelease.add(key);
+      dedupedStored.push(a);
+    }
+
     const derived: Artwork[] = [];
 
     for (const r of releases) {
@@ -89,14 +118,20 @@ export function ArtworkPage() {
     }
 
     return {
-      combinedArtworks: [...artworks, ...derived],
+      combinedArtworks: [...dedupedStored, ...derived],
       unsyncedArtworks: derived,
+      duplicateTrackArtworks: duplicates,
     };
   }, [artworks, releases, tracks]);
 
   const syncableArtworks =
     user && user.emailVerified
       ? unsyncedArtworks.filter((a) => canManageItem(a.ownerId))
+      : [];
+
+  const removableDuplicates =
+    user && user.emailVerified
+      ? duplicateTrackArtworks.filter((a) => canManageItem(a.ownerId))
       : [];
 
   const handleSyncExisting = async () => {
@@ -120,6 +155,30 @@ export function ArtworkPage() {
     }
   };
 
+  const handleRemoveDuplicates = async () => {
+    if (removableDuplicates.length === 0 || cleaning) return;
+    setCleaning(true);
+    let removed = 0;
+    try {
+      for (const dup of removableDuplicates) {
+        try {
+          await removeArtwork(dup.id);
+          removed += 1;
+        } catch (err) {
+          console.warn('Could not remove duplicate artwork:', dup.id, err);
+        }
+      }
+      if (removed > 0) {
+        notify(
+          `Removed ${removed} duplicate track ${removed === 1 ? 'cover' : 'covers'}`,
+          'success',
+        );
+      }
+    } finally {
+      setCleaning(false);
+    }
+  };
+
   const filtered = useMemo(
     () =>
       category === 'all'
@@ -140,23 +199,45 @@ export function ArtworkPage() {
           </p>
         </div>
 
-        {syncableArtworks.length > 0 && (
-          <button
-            type="button"
-            disabled={syncing}
-            onClick={() => void handleSyncExisting()}
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--accent)]/25 hover:bg-[var(--accent)] hover:text-[#09090B] transition-colors disabled:opacity-50 whitespace-nowrap w-fit"
-          >
-            {syncing ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <RefreshCw className="w-3.5 h-3.5" />
-            )}
-            <span>
-              Save {syncableArtworks.length} existing {syncableArtworks.length === 1 ? 'cover' : 'covers'}
-            </span>
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {removableDuplicates.length > 0 && (
+            <button
+              type="button"
+              disabled={cleaning}
+              onClick={() => void handleRemoveDuplicates()}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold bg-red-500/10 text-red-400 border border-red-500/20 hover:bg-red-500/20 transition-colors disabled:opacity-50 whitespace-nowrap w-fit"
+            >
+              {cleaning ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Trash2 className="w-3.5 h-3.5" />
+              )}
+              <span>
+                Clean up {removableDuplicates.length} duplicate{' '}
+                {removableDuplicates.length === 1 ? 'cover' : 'covers'}
+              </span>
+            </button>
+          )}
+
+          {syncableArtworks.length > 0 && (
+            <button
+              type="button"
+              disabled={syncing}
+              onClick={() => void handleSyncExisting()}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--accent)]/25 hover:bg-[var(--accent)] hover:text-[#09090B] transition-colors disabled:opacity-50 whitespace-nowrap w-fit"
+            >
+              {syncing ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="w-3.5 h-3.5" />
+              )}
+              <span>
+                Save {syncableArtworks.length} existing{' '}
+                {syncableArtworks.length === 1 ? 'cover' : 'covers'}
+              </span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Category Filter */}

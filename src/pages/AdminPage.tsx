@@ -251,7 +251,7 @@ export function AdminPage() {
         playCount: 0,
       };
       nextNumber += 1;
-      await upsertTrack(newTrack, true);
+      await upsertTrack(newTrack, true, true);
     }
     setUploadPct(null);
     setUploadLabel('');
@@ -376,6 +376,7 @@ export function AdminPage() {
                 isSample: false,
                 playCount: 0,
               },
+              true,
               true,
             );
             nextNumber += 1;

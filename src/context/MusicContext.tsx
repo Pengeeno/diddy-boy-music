@@ -100,7 +100,7 @@ interface MusicContextValue {
   upsertRelease: (release: Release, isNew: boolean) => Promise<void>;
   updateReleaseCover: (releaseId: string, coverUrl: string) => Promise<void>;
   removeRelease: (releaseId: string) => Promise<void>;
-  upsertTrack: (track: Track, isNew: boolean) => Promise<void>;
+  upsertTrack: (track: Track, isNew: boolean, skipArtworkSync?: boolean) => Promise<void>;
   removeTrack: (trackId: string) => Promise<void>;
   reorderReleaseTracks: (releaseId: string, orderedTracks: Track[]) => Promise<void>;
   upsertArtwork: (artwork: Artwork, isNew: boolean) => Promise<void>;
@@ -1055,7 +1055,7 @@ export function MusicProvider({ children }: { children: ReactNode }) {
   );
 
   const upsertTrack = useCallback(
-    async (track: Track, isNew: boolean) => {
+    async (track: Track, isNew: boolean, skipArtworkSync = false) => {
       if (!user || !user.emailVerified) throw new Error('Sign in with Google to upload tracks.');
       const ownerId = track.ownerId || user.uid;
       await saveTrackDoc(track, ownerId, isNew);
@@ -1073,14 +1073,15 @@ export function MusicProvider({ children }: { children: ReactNode }) {
           false,
         );
       }
-      if (track.coverUrl.trim()) {
-        const matchesReleaseCover = Boolean(rel && rel.coverUrl.trim() === track.coverUrl.trim());
+      // Only create a separate per-track artwork if the track genuinely has its own unique cover
+      if (!skipArtworkSync && rel && track.coverUrl.trim()) {
+        const matchesReleaseCover = rel.coverUrl.trim() === track.coverUrl.trim();
         if (!matchesReleaseCover) {
           await syncCoverArtwork({
             artworkId: `trk-cover-${track.id}`,
             ownerId,
             title: track.title,
-            category: rel?.type === 'single' ? 'single-cover' : 'album-cover',
+            category: rel.type === 'single' ? 'single-cover' : 'album-cover',
             imageUrl: track.coverUrl,
             artistId: track.artistId,
             artistName: track.artistName,
@@ -1088,20 +1089,6 @@ export function MusicProvider({ children }: { children: ReactNode }) {
             releaseTitle: track.releaseTitle,
             description: `Artwork for "${track.title}"`,
             status: track.status,
-          });
-        } else if (rel) {
-          await syncCoverArtwork({
-            artworkId: `rel-cover-${rel.id}`,
-            ownerId: rel.ownerId || ownerId,
-            title: rel.title,
-            category: rel.type === 'single' ? 'single-cover' : 'album-cover',
-            imageUrl: rel.coverUrl,
-            artistId: rel.artistId,
-            artistName: rel.artistName,
-            releaseId: rel.id,
-            releaseTitle: rel.title,
-            description: `Cover artwork for "${rel.title}"`,
-            status: rel.status,
           });
         }
       }
