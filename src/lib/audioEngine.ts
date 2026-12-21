@@ -10,32 +10,74 @@ export const AUDIO_PRESETS: Record<
   original: {
     label: 'Original',
     description: 'Flat studio mastering',
-    values: { speed: 1, pitch: 0, reverb: 0, bassBoost: 0, eq: [0, 0, 0, 0, 0] },
+    values: {
+      speed: 1,
+      pitch: 0,
+      reverb: 0,
+      bassBoost: 0,
+      eq: [0, 0, 0, 0, 0],
+      linkPitchToSpeed: false,
+    },
   },
   'sped-up': {
     label: 'Sped Up',
-    description: 'Upbeat +25% tempo & lift',
-    values: { speed: 1.25, pitch: 2, reverb: 0.08, bassBoost: 2, eq: [1, 0, 1, 2, 2] },
+    description: 'Clean +20% tape speed & pitch',
+    values: {
+      speed: 1.2,
+      pitch: 0,
+      reverb: 0.05,
+      bassBoost: 1,
+      eq: [1, 0, 0, 1, 1],
+      linkPitchToSpeed: true,
+    },
   },
   nightcore: {
     label: 'Nightcore',
-    description: 'High energy & bright pitch',
-    values: { speed: 1.32, pitch: 4, reverb: 0.14, bassBoost: 1, eq: [1, -1, 1, 3, 4] },
+    description: 'High energy & bright tape lift',
+    values: {
+      speed: 1.32,
+      pitch: 0,
+      reverb: 0.1,
+      bassBoost: 1,
+      eq: [1, -1, 1, 2, 3],
+      linkPitchToSpeed: true,
+    },
   },
   slowed: {
     label: 'Slowed',
-    description: 'Laid-back tempo & lower pitch',
-    values: { speed: 0.85, pitch: -2, reverb: 0.12, bassBoost: 3, eq: [3, 1, 0, -1, -2] },
+    description: 'Warm tape slowdown',
+    values: {
+      speed: 0.86,
+      pitch: 0,
+      reverb: 0.08,
+      bassBoost: 2,
+      eq: [2, 1, 0, -1, -1],
+      linkPitchToSpeed: true,
+    },
   },
   'slowed-reverb': {
     label: 'Slowed + Reverb',
     description: 'Wide late-night atmosphere',
-    values: { speed: 0.8, pitch: -3, reverb: 0.52, bassBoost: 5, eq: [4, 2, -1, -2, -3] },
+    values: {
+      speed: 0.82,
+      pitch: 0,
+      reverb: 0.48,
+      bassBoost: 4,
+      eq: [3, 2, -1, -2, -2],
+      linkPitchToSpeed: true,
+    },
   },
   'bass-boosted': {
     label: 'Bass Boosted',
     description: 'Deep sub & low-end punch',
-    values: { speed: 1, pitch: 0, reverb: 0.06, bassBoost: 11, eq: [8, 4, 0, 1, 2] },
+    values: {
+      speed: 1,
+      pitch: 0,
+      reverb: 0.04,
+      bassBoost: 10,
+      eq: [8, 4, 0, 1, 2],
+      linkPitchToSpeed: false,
+    },
   },
 };
 
@@ -47,7 +89,23 @@ export const DEFAULT_EFFECTS: AudioEffectsState = {
   bassBoost: 0,
   eq: [0, 0, 0, 0, 0],
   enabled: true,
+  linkPitchToSpeed: false,
 };
+
+/**
+ * Returns true when pitch should shift naturally with playback speed (clean tape varispeed,
+ * zero granular artifacts). Falls back cleanly for older saved presets without linkPitchToSpeed.
+ */
+export function isTapeVarispeedActive(effects: AudioEffectsState): boolean {
+  if (!effects.enabled) return false;
+  if (typeof effects.linkPitchToSpeed === 'boolean') return effects.linkPitchToSpeed;
+  return (
+    effects.preset === 'sped-up' ||
+    effects.preset === 'nightcore' ||
+    effects.preset === 'slowed' ||
+    effects.preset === 'slowed-reverb'
+  );
+}
 
 interface SynthChordRecipe {
   notes: number[];
@@ -300,19 +358,21 @@ async function renderSampleLoopBuffer(presetName: string, targetSampleRate = 441
 }
 
 /**
- * Dual-tap granular overlap-add real-time pitch shifter node using ScriptProcessorNode.
- * Shifts pitch independently from playback speed (-12 to +12 semitones).
+ * 4-tap window-normalized granular overlap-add real-time pitch shifter using ScriptProcessorNode.
+ * Shifts pitch independently from playback speed (-12 to +12 semitones) with a larger grain,
+ * safety read-head margin, and ring buffer clearing on exit from bypass for smoother tone.
  */
 class RealtimePitchShifter {
   private readonly bufferSize = 2048;
-  private readonly grainSize = 2048;
-  private readonly ringSize = 8192;
+  private readonly grainSize = 4096;
+  private readonly minDelay = 128;
+  private readonly ringSize = 16384;
   private readonly ringL: Float32Array;
   private readonly ringR: Float32Array;
   private writeIndex = 0;
-  private phaseA = 0;
-  private phaseB = 0.5;
+  private readonly phases = new Float64Array([0, 0.25, 0.5, 0.75]);
   private semitones = 0;
+  private wasBypassed = true;
   readonly node: ScriptProcessorNode;
 
   constructor(ctx: AudioContext) {
@@ -328,47 +388,64 @@ class RealtimePitchShifter {
       const outR = event.outputBuffer.getChannelData(1);
 
       if (Math.abs(this.semitones) < 0.01) {
+        this.wasBypassed = true;
         outL.set(inL);
         outR.set(inR);
         return;
       }
 
+      if (this.wasBypassed) {
+        this.ringL.fill(0);
+        this.ringR.fill(0);
+        this.writeIndex = 0;
+        this.phases[0] = 0;
+        this.phases[1] = 0.25;
+        this.phases[2] = 0.5;
+        this.phases[3] = 0.75;
+        this.wasBypassed = false;
+      }
+
       const pitchRatio = Math.pow(2, this.semitones / 12);
       const rateDelta = (1 - pitchRatio) / this.grainSize;
+      const ringSize = this.ringSize;
+      const grainSize = this.grainSize;
+      const minDelay = this.minDelay;
+      const twoPi = 2 * Math.PI;
+      const phases = this.phases;
+      const ringL = this.ringL;
+      const ringR = this.ringR;
 
       for (let i = 0; i < inL.length; i += 1) {
-        this.ringL[this.writeIndex] = inL[i];
-        this.ringR[this.writeIndex] = inR[i];
+        ringL[this.writeIndex] = inL[i];
+        ringR[this.writeIndex] = inR[i];
 
-        this.phaseA = (this.phaseA + rateDelta + 1) % 1;
-        this.phaseB = (this.phaseB + rateDelta + 1) % 1;
+        let sumL = 0;
+        let sumR = 0;
 
-        const delayA = this.phaseA * this.grainSize;
-        const delayB = this.phaseB * this.grainSize;
+        for (let t = 0; t < 4; t += 1) {
+          let p = phases[t] + rateDelta;
+          p = p - Math.floor(p);
+          phases[t] = p;
 
-        const winA = 0.5 * (1 - Math.cos(2 * Math.PI * this.phaseA));
-        const winB = 0.5 * (1 - Math.cos(2 * Math.PI * this.phaseB));
+          const delay = minDelay + p * grainSize;
+          const win = 0.5 * (1 - Math.cos(twoPi * p));
 
-        const idxA = (this.writeIndex - delayA + this.ringSize) % this.ringSize;
-        const idxB = (this.writeIndex - delayB + this.ringSize) % this.ringSize;
+          let readIdx = this.writeIndex - delay;
+          if (readIdx < 0) readIdx += ringSize;
 
-        const a0 = Math.floor(idxA);
-        const a1 = (a0 + 1) % this.ringSize;
-        const af = idxA - a0;
+          const i0 = readIdx | 0;
+          const i1 = i0 + 1 < ringSize ? i0 + 1 : 0;
+          const frac = readIdx - i0;
 
-        const b0 = Math.floor(idxB);
-        const b1 = (b0 + 1) % this.ringSize;
-        const bf = idxB - b0;
+          sumL += (ringL[i0] + frac * (ringL[i1] - ringL[i0])) * win;
+          sumR += (ringR[i0] + frac * (ringR[i1] - ringR[i0])) * win;
+        }
 
-        const sampleAL = this.ringL[a0] + af * (this.ringL[a1] - this.ringL[a0]);
-        const sampleAR = this.ringR[a0] + af * (this.ringR[a1] - this.ringR[a0]);
-        const sampleBL = this.ringL[b0] + bf * (this.ringL[b1] - this.ringL[b0]);
-        const sampleBR = this.ringR[b0] + bf * (this.ringR[b1] - this.ringR[b0]);
+        // Sum of 4 quarter-shifted Hann windows equals exactly 2.0
+        outL[i] = sumL * 0.5;
+        outR[i] = sumR * 0.5;
 
-        outL[i] = sampleAL * winA + sampleBL * winB;
-        outR[i] = sampleAR * winA + sampleBR * winB;
-
-        this.writeIndex = (this.writeIndex + 1) % this.ringSize;
+        this.writeIndex = this.writeIndex + 1 < ringSize ? this.writeIndex + 1 : 0;
       }
     };
   }
@@ -828,18 +905,21 @@ export class VesperAudioEngine {
   applyEffects(next: AudioEffectsState): void {
     this.effects = next;
     const speed = next.enabled ? next.speed : 1;
-    const pitch = next.enabled ? next.pitch : 0;
+    const useTapePitch = isTapeVarispeedActive(next);
+    const independentPitch = next.enabled && !useTapePitch ? next.pitch : 0;
     const reverb = next.enabled ? next.reverb : 0;
     const bass = next.enabled ? next.bassBoost : 0;
     const eq = next.enabled ? next.eq : [0, 0, 0, 0, 0];
+    const keepPitch = !useTapePitch;
 
     if (this.audioEl) {
       this.audioEl.playbackRate = speed;
-      this.audioEl.preservesPitch = true;
+      this.audioEl.preservesPitch = keepPitch;
+      (this.audioEl as HTMLAudioElement & { webkitPreservesPitch?: boolean }).webkitPreservesPitch =
+        keepPitch;
     }
     if (this.directAudioEl) {
       this.directAudioEl.playbackRate = speed;
-      const keepPitch = Math.abs(pitch) < 0.01;
       this.directAudioEl.preservesPitch = keepPitch;
       (
         this.directAudioEl as HTMLAudioElement & { webkitPreservesPitch?: boolean }
@@ -849,7 +929,7 @@ export class VesperAudioEngine {
       this.activeSampleSource.playbackRate.setTargetAtTime(speed, this.ctx.currentTime, 0.03);
     }
     if (this.pitchShifter) {
-      this.pitchShifter.setSemitones(pitch);
+      this.pitchShifter.setSemitones(independentPitch);
     }
     if (this.bassFilter && this.ctx) {
       this.bassFilter.gain.setTargetAtTime(bass, this.ctx.currentTime, 0.03);
@@ -865,6 +945,10 @@ export class VesperAudioEngine {
       this.dryGain.gain.setTargetAtTime(Math.cos(wet * Math.PI * 0.42), this.ctx.currentTime, 0.04);
       this.wetGain.gain.setTargetAtTime(Math.sin(wet * Math.PI * 0.5) * 0.85, this.ctx.currentTime, 0.04);
     }
+  }
+
+  isDirectFallbackActive(): boolean {
+    return this.mode === 'file' && this.fileElMode === 'direct';
   }
 
   getFrequencyData(target: Uint8Array<ArrayBuffer>): boolean {

@@ -136,11 +136,12 @@ export type AudioPresetId =
 export interface AudioEffectsState {
   preset: AudioPresetId;
   speed: number; // 0.5 - 2.0
-  pitch: number; // -12 to +12 semitones
+  pitch: number; // -12 to +12 semitones (independent mode)
   reverb: number; // 0 - 1
   bassBoost: number; // 0 - 16 dB
   eq: [number, number, number, number, number]; // 60, 230, 910, 3600, 14000 Hz (-12 to +12 dB)
   enabled: boolean;
+  linkPitchToSpeed?: boolean; // true = clean tape varispeed (preservesPitch = false)
 }
 
 export type RepeatMode = 'off' | 'all' | 'one';

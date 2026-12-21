@@ -727,6 +727,7 @@ export function MusicProvider({ children }: { children: ReactNode }) {
       reverb: preset.values.reverb,
       bassBoost: preset.values.bassBoost,
       eq: [...preset.values.eq] as [number, number, number, number, number],
+      linkPitchToSpeed: Boolean(preset.values.linkPitchToSpeed),
     };
     setEffects(next);
     audioEngine.applyEffects(next);

@@ -1,6 +1,6 @@
 import { RotateCcw, SlidersHorizontal, X } from 'lucide-react';
 import { useMusic } from '../context/MusicContext';
-import { AUDIO_PRESETS, EQ_LABELS } from '../lib/audioEngine';
+import { AUDIO_PRESETS, audioEngine, EQ_LABELS, isTapeVarispeedActive } from '../lib/audioEngine';
 import type { AudioPresetId } from '../types/music';
 
 const PRESET_ORDER: Exclude<AudioPresetId, 'custom'>[] = [
@@ -23,6 +23,14 @@ export function AudioEffectsDrawer() {
     nextEq[idx] = gain;
     updateEffects({ eq: nextEq, preset: 'custom' });
   };
+
+  const tapeLinked = isTapeVarispeedActive(effects);
+  const naturalSemitones = 12 * Math.log2(Math.max(0.01, effects.speed));
+  const formattedNatural =
+    Math.abs(naturalSemitones) < 0.05
+      ? '0.0 st'
+      : `${naturalSemitones > 0 ? '+' : ''}${naturalSemitones.toFixed(1)} st`;
+  const directFallback = audioEngine.isDirectFallbackActive();
 
   return (
     <div
@@ -118,10 +126,34 @@ export function AudioEffectsDrawer() {
           </div>
 
           <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-xs">
-              <span className="text-[#F4F3EF] font-medium">Pitch (Independent)</span>
-              <span className="font-mono-tabular text-[#A1A1AA]">
-                {effects.pitch > 0 ? `+${effects.pitch}` : effects.pitch} st
+            <div className="flex items-center justify-between text-xs gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-[#F4F3EF] font-medium">
+                  {tapeLinked ? 'Pitch (Tape)' : 'Pitch (Independent)'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateEffects({
+                      linkPitchToSpeed: !tapeLinked,
+                      pitch: !tapeLinked ? 0 : effects.pitch,
+                      preset: 'custom',
+                    })
+                  }
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-medium transition-colors border ${
+                    tapeLinked
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                      : 'border-white/[0.1] bg-white/[0.03] text-[#A1A1AA] hover:text-[#F4F3EF]'
+                  }`}
+                  title="Link pitch to playback speed for clean analog tape-style shifting"
+                >
+                  {tapeLinked ? 'Tape On' : 'Tape Off'}
+                </button>
+              </div>
+              <span className="font-mono-tabular text-[#A1A1AA] shrink-0">
+                {tapeLinked
+                  ? formattedNatural
+                  : `${effects.pitch > 0 ? '+' : ''}${effects.pitch} st`}
               </span>
             </div>
             <input
@@ -129,10 +161,25 @@ export function AudioEffectsDrawer() {
               min={-12}
               max={12}
               step={1}
-              value={effects.pitch}
-              onChange={(e) => updateEffects({ pitch: Number(e.target.value), preset: 'custom' })}
+              value={tapeLinked ? Math.max(-12, Math.min(12, Math.round(naturalSemitones))) : effects.pitch}
+              onChange={(e) =>
+                updateEffects({
+                  pitch: Number(e.target.value),
+                  linkPitchToSpeed: false,
+                  preset: 'custom',
+                })
+              }
               className="vesper-slider w-full"
             />
+            {tapeLinked ? (
+              <p className="text-[10px] text-[#71717A] leading-relaxed">
+                Pitch follows playback speed naturally — clean, artifact-free tape sound.
+              </p>
+            ) : directFallback && Math.abs(effects.pitch) > 0 ? (
+              <p className="text-[10px] text-amber-400/90 leading-relaxed">
+                Direct stream active: enable Tape mode for pitch shift without bucket CORS.
+              </p>
+            ) : null}
           </div>
 
           <div className="space-y-1.5">
