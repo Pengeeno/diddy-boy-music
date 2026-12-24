@@ -150,6 +150,24 @@
         "playedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "ownerId", "trackId", "trackTitle", "artistId", "artistName", "releaseId", "coverUrl", "playedAt"]
+    },
+    "TrashItem": {
+      "title": "TrashItem",
+      "description": "A soft-deleted catalog item snapshot stored privately for recovery.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "entityType": { "type": "string", "enum": ["release", "track", "artist", "artwork", "playlist"] },
+        "originalId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "subtitle": { "type": "string", "minLength": 0, "maxLength": 240 },
+        "coverUrl": { "type": "string", "minLength": 0, "maxLength": 1500 },
+        "itemCount": { "type": "number" },
+        "payloadJson": { "type": "string", "minLength": 2, "maxLength": 250000 },
+        "deletedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "entityType", "originalId", "title", "subtitle", "coverUrl", "itemCount", "payloadJson", "deletedAt"]
     }
   },
   "firestore": {
@@ -168,6 +186,10 @@
     "/artworks/{artworkId}": {
       "schema": { "$ref": "#/entities/Artwork" },
       "description": "Visual artwork gallery items linked optionally to releases and artists."
+    },
+    "/trash/{trashId}": {
+      "schema": { "$ref": "#/entities/TrashItem" },
+      "description": "Private recently-deleted recovery snapshots (owner or admin only)."
     },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },

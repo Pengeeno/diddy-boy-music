@@ -7,6 +7,7 @@ import {
   Music2,
   Pencil,
   Plus,
+  RotateCcw,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -25,11 +26,35 @@ import type {
   Release,
   ReleaseType,
   Track,
+  TrashItem,
 } from '../types/music';
 import { formatDuration, safeId, slugify } from '../types/music';
+import { ConfirmDeleteModal } from '../components/ConfirmDeleteModal';
 import { MediaImage } from '../components/MediaImage';
 
-type AdminTab = 'releases' | 'artists' | 'artwork';
+type AdminTab = 'releases' | 'artists' | 'artwork' | 'trash';
+
+type PendingDeleteAction =
+  | { kind: 'release'; item: Release; trackCount: number }
+  | { kind: 'track'; item: Track }
+  | { kind: 'artist'; item: Artist; linkedReleases: number }
+  | { kind: 'artwork'; item: Artwork }
+  | { kind: 'trash-forever'; item: TrashItem }
+  | { kind: 'empty-trash'; count: number };
+
+function formatDeletedAgo(val: unknown): string {
+  if (!val || typeof val !== 'string') return 'Recently';
+  const ms = Date.now() - new Date(val).getTime();
+  if (!Number.isFinite(ms) || ms < 0) return 'Just now';
+  const mins = Math.floor(ms / 60000);
+  if (mins < 1) return 'Just now';
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.floor(hrs / 24);
+  if (days < 30) return `${days}d ago`;
+  return new Date(val).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
 
 export function AdminPage() {
   const {
@@ -42,6 +67,8 @@ export function AdminPage() {
     releases,
     tracks,
     artworks,
+    trashItems,
+    trashLoading,
     upsertArtist,
     removeArtist,
     upsertRelease,
@@ -51,6 +78,9 @@ export function AdminPage() {
     reorderReleaseTracks,
     upsertArtwork,
     removeArtwork,
+    restoreTrashItem,
+    permanentlyDeleteTrashItem,
+    emptyTrash,
     notify,
   } = useMusic();
 
@@ -59,6 +89,9 @@ export function AdminPage() {
   const myArtworks = artworks.filter((a) => canManageItem(a.ownerId));
 
   const [tab, setTab] = useState<AdminTab>('releases');
+  const [pendingDelete, setPendingDelete] = useState<PendingDeleteAction | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [restoringId, setRestoringId] = useState<string | null>(null);
   const [editingReleaseId, setEditingReleaseId] = useState<string | null>(myReleases[0]?.id || null);
   const [dragTrackId, setDragTrackId] = useState<string | null>(null);
 
@@ -548,12 +581,19 @@ export function AdminPage() {
       )}
 
       {/* Tabs */}
-      <div className="inline-flex items-center gap-1 p-1 bg-[#111115] border border-white/[0.06] rounded-lg">
+      <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-[#111115] border border-white/[0.06] rounded-lg">
         {(
           [
             { id: 'releases', label: 'Releases & Tracks' },
             { id: 'artists', label: 'Artists' },
             { id: 'artwork', label: 'Artwork Gallery' },
+            {
+              id: 'trash',
+              label:
+                trashItems.length > 0
+                  ? `Recently Deleted (${trashItems.length})`
+                  : 'Recently Deleted',
+            },
           ] as const
         ).map((item) => (
           <button
@@ -563,7 +603,9 @@ export function AdminPage() {
             className={`px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
               tab === item.id
                 ? 'bg-[#F4F3EF] text-[#09090B]'
-                : 'text-[#A1A1AA] hover:text-[#F4F3EF]'
+                : item.id === 'trash' && trashItems.length > 0
+                  ? 'text-amber-300 hover:text-amber-200'
+                  : 'text-[#A1A1AA] hover:text-[#F4F3EF]'
             }`}
           >
             {item.label}
@@ -902,7 +944,13 @@ export function AdminPage() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => void removeRelease(rel.id)}
+                        onClick={() =>
+                          setPendingDelete({
+                            kind: 'release',
+                            item: rel,
+                            trackCount: tracks.filter((t) => t.releaseId === rel.id).length,
+                          })
+                        }
                         className="p-1.5 rounded text-[#A1A1AA] hover:text-red-400"
                         aria-label={`Delete ${rel.title}`}
                       >
@@ -1003,7 +1051,7 @@ export function AdminPage() {
                           </button>
                           <button
                             type="button"
-                            onClick={() => void removeTrack(t.id)}
+                            onClick={() => setPendingDelete({ kind: 'track', item: t })}
                             className="p-1.5 text-[#A1A1AA] hover:text-red-400"
                             aria-label={`Delete ${t.title}`}
                           >
@@ -1249,8 +1297,15 @@ export function AdminPage() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => void removeArtist(artist.id)}
+                    onClick={() =>
+                      setPendingDelete({
+                        kind: 'artist',
+                        item: artist,
+                        linkedReleases: releases.filter((r) => r.artistId === artist.id).length,
+                      })
+                    }
                     className="p-2 text-[#A1A1AA] hover:text-red-400"
+                    aria-label={`Delete ${artist.name}`}
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
@@ -1381,7 +1436,7 @@ export function AdminPage() {
                     </div>
                     <button
                       type="button"
-                      onClick={() => void removeArtwork(art.id)}
+                      onClick={() => setPendingDelete({ kind: 'artwork', item: art })}
                       className="p-1.5 text-[#71717A] hover:text-red-400 shrink-0"
                       aria-label={`Delete ${art.title}`}
                     >
@@ -1394,6 +1449,232 @@ export function AdminPage() {
           )}
         </div>
       )}
+
+      {/* TAB 4: Recently Deleted (Trash & Recovery) */}
+      {tab === 'trash' && (
+        <div className="space-y-5">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="font-display text-xl font-bold text-[#F4F3EF]">Recently Deleted</h2>
+              <p className="text-xs text-[#71717A] mt-0.5">
+                Restore accidentally deleted albums, tracks, artists, artwork, or playlists anytime. Audio files and images remain safely stored in Firebase Storage.
+              </p>
+            </div>
+            {trashItems.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setPendingDelete({ kind: 'empty-trash', count: trashItems.length })}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-red-500/30 bg-red-500/10 text-red-300 hover:bg-red-500/20 shrink-0"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Empty Trash</span>
+              </button>
+            )}
+          </div>
+
+          {trashLoading ? (
+            <div className="py-16 px-6 rounded-2xl bg-[#111115] border border-white/[0.06] text-center text-xs text-[#71717A]">
+              Loading Recently Deleted…
+            </div>
+          ) : trashItems.length === 0 ? (
+            <div className="py-16 px-6 rounded-2xl bg-[#111115] border border-white/[0.06] text-center space-y-2">
+              <RotateCcw className="w-6 h-6 text-[#71717A] mx-auto" />
+              <p className="font-display text-base font-semibold text-[#F4F3EF]">Trash is empty</p>
+              <p className="text-xs text-[#71717A]">
+                Anything you delete will be backed up here so you can recover it with one click.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {trashItems.map((item) => (
+                <div
+                  key={item.id}
+                  className="flex flex-wrap sm:flex-nowrap items-center gap-3 p-3 rounded-xl bg-[#111115] border border-white/[0.07]"
+                >
+                  <div className="w-12 h-12 rounded-lg overflow-hidden bg-[#17171C] shrink-0">
+                    {item.coverUrl ? (
+                      <MediaImage src={item.coverUrl} alt={item.title} />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center text-[#71717A]">
+                        <Music2 className="w-4 h-4" />
+                      </div>
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <p className="text-sm font-medium text-[#F4F3EF] truncate">{item.title}</p>
+                      <span className="px-1.5 py-0.5 rounded text-[10px] font-medium uppercase tracking-wide bg-white/[0.06] text-[#A1A1AA] shrink-0">
+                        {item.entityType}
+                      </span>
+                    </div>
+                    <p className="text-xs text-[#71717A] truncate mt-0.5">
+                      {item.subtitle} · Deleted {formatDeletedAgo(item.deletedAt)}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto justify-end">
+                    <button
+                      type="button"
+                      disabled={restoringId === item.id}
+                      onClick={async () => {
+                        setRestoringId(item.id);
+                        try {
+                          await restoreTrashItem(item.id);
+                        } catch (err) {
+                          notify(
+                            err instanceof Error ? err.message : 'Could not restore item.',
+                            'error',
+                          );
+                        } finally {
+                          setRestoringId(null);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--accent)] text-[#09090B] hover:brightness-110 disabled:opacity-50"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>{restoringId === item.id ? 'Restoring…' : 'Restore'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPendingDelete({ kind: 'trash-forever', item })}
+                      className="p-1.5 rounded-lg text-[#71717A] hover:text-red-400 hover:bg-white/[0.05]"
+                      aria-label={`Permanently delete ${item.title}`}
+                      title="Delete forever"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Safeguard Confirmation Modal */}
+      <ConfirmDeleteModal
+        open={pendingDelete !== null}
+        busy={deleteBusy}
+        dangerPermanent={
+          pendingDelete?.kind === 'trash-forever' || pendingDelete?.kind === 'empty-trash'
+        }
+        title={
+          pendingDelete?.kind === 'release'
+            ? `Delete ${pendingDelete.item.type} "${pendingDelete.item.title}"?`
+            : pendingDelete?.kind === 'track'
+              ? `Delete track "${pendingDelete.item.title}"?`
+              : pendingDelete?.kind === 'artist'
+                ? `Delete artist "${pendingDelete.item.name}"?`
+                : pendingDelete?.kind === 'artwork'
+                  ? `Delete artwork "${pendingDelete.item.title}"?`
+                  : pendingDelete?.kind === 'trash-forever'
+                    ? `Delete "${pendingDelete.item.title}" forever?`
+                    : pendingDelete?.kind === 'empty-trash'
+                      ? `Empty Trash (${pendingDelete.count} ${pendingDelete.count === 1 ? 'item' : 'items'})?`
+                      : ''
+        }
+        description={
+          pendingDelete?.kind === 'release'
+            ? `This will move "${pendingDelete.item.title}"${pendingDelete.trackCount > 0 ? ` and all ${pendingDelete.trackCount} ${pendingDelete.trackCount === 1 ? 'track' : 'tracks'}` : ''} plus its synced cover artwork to Recently Deleted.`
+            : pendingDelete?.kind === 'track'
+              ? `This will move "${pendingDelete.item.title}" from "${pendingDelete.item.releaseTitle}" to Recently Deleted.`
+              : pendingDelete?.kind === 'artist'
+                ? `This will move the artist profile "${pendingDelete.item.name}" to Recently Deleted.`
+                : pendingDelete?.kind === 'artwork'
+                  ? `This will move "${pendingDelete.item.title}" out of the artwork gallery into Recently Deleted.`
+                  : pendingDelete?.kind === 'trash-forever'
+                    ? 'This removes the recovery backup permanently. It cannot be restored afterward.'
+                    : pendingDelete?.kind === 'empty-trash'
+                      ? 'This permanently removes every recovery backup in Recently Deleted.'
+                      : ''
+        }
+        detail={
+          pendingDelete?.kind === 'artist' && pendingDelete.linkedReleases > 0
+            ? `Note: ${pendingDelete.linkedReleases} linked ${pendingDelete.linkedReleases === 1 ? 'release stays' : 'releases stay'} published. Restore the artist anytime from Recently Deleted.`
+            : pendingDelete?.kind === 'trash-forever' || pendingDelete?.kind === 'empty-trash'
+              ? 'Your underlying audio and image files remain stored in Firebase Storage unless removed in the Firebase Console.'
+              : 'You can recover this item anytime from the Recently Deleted tab or using the Undo button.'
+        }
+        confirmLabel={
+          pendingDelete?.kind === 'trash-forever'
+            ? 'Delete forever'
+            : pendingDelete?.kind === 'empty-trash'
+              ? 'Empty Trash'
+              : 'Move to Trash'
+        }
+        alternateLabel={
+          pendingDelete?.kind === 'release' && pendingDelete.item.status === 'published'
+            ? 'Save as Draft instead'
+            : pendingDelete?.kind === 'track' && pendingDelete.item.status === 'published'
+              ? 'Save as Draft instead'
+              : pendingDelete?.kind === 'artwork' && pendingDelete.item.status === 'published'
+                ? 'Save as Draft instead'
+                : undefined
+        }
+        onAlternate={
+          pendingDelete?.kind === 'release' && pendingDelete.item.status === 'published'
+            ? async () => {
+                setDeleteBusy(true);
+                try {
+                  await upsertRelease({ ...pendingDelete.item, status: 'draft' }, false);
+                  notify(`Moved "${pendingDelete.item.title}" to drafts`, 'info');
+                  setPendingDelete(null);
+                } finally {
+                  setDeleteBusy(false);
+                }
+              }
+            : pendingDelete?.kind === 'track' && pendingDelete.item.status === 'published'
+              ? async () => {
+                  setDeleteBusy(true);
+                  try {
+                    await upsertTrack({ ...pendingDelete.item, status: 'draft' }, false, true);
+                    notify(`Moved "${pendingDelete.item.title}" to drafts`, 'info');
+                    setPendingDelete(null);
+                  } finally {
+                    setDeleteBusy(false);
+                  }
+                }
+              : pendingDelete?.kind === 'artwork' && pendingDelete.item.status === 'published'
+                ? async () => {
+                    setDeleteBusy(true);
+                    try {
+                      await upsertArtwork({ ...pendingDelete.item, status: 'draft' }, false);
+                      notify(`Moved "${pendingDelete.item.title}" to drafts`, 'info');
+                      setPendingDelete(null);
+                    } finally {
+                      setDeleteBusy(false);
+                    }
+                  }
+                : undefined
+        }
+        onCancel={() => setPendingDelete(null)}
+        onConfirm={async () => {
+          if (!pendingDelete) return;
+          setDeleteBusy(true);
+          try {
+            if (pendingDelete.kind === 'release') {
+              await removeRelease(pendingDelete.item.id);
+            } else if (pendingDelete.kind === 'track') {
+              await removeTrack(pendingDelete.item.id);
+            } else if (pendingDelete.kind === 'artist') {
+              await removeArtist(pendingDelete.item.id);
+            } else if (pendingDelete.kind === 'artwork') {
+              await removeArtwork(pendingDelete.item.id);
+            } else if (pendingDelete.kind === 'trash-forever') {
+              await permanentlyDeleteTrashItem(pendingDelete.item.id);
+            } else if (pendingDelete.kind === 'empty-trash') {
+              await emptyTrash();
+            }
+            setPendingDelete(null);
+          } catch (err) {
+            notify(
+              err instanceof Error ? err.message : 'Action failed. Please try again.',
+              'error',
+            );
+          } finally {
+            setDeleteBusy(false);
+          }
+        }}
+      />
     </div>
   );
 }

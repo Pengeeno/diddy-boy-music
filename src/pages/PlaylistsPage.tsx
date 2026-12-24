@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ListMusic, Play, Plus, Trash2 } from 'lucide-react';
 import { useMusic } from '../context/MusicContext';
+import { ConfirmDeleteModal } from '../components/ConfirmDeleteModal';
 import { MediaImage } from '../components/MediaImage';
 import { TrackRow } from '../components/TrackRow';
 
@@ -22,6 +23,8 @@ export function PlaylistsPage() {
   const [addingTrackId, setAddingTrackId] = useState('');
   const [renaming, setRenaming] = useState(false);
   const [renameDraft, setRenameDraft] = useState('');
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   const selected = playlists.find((p) => p.id === selectedId) || playlists[0] || null;
   const playlistTracks = selected
@@ -233,7 +236,7 @@ export function PlaylistsPage() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => void deletePlaylist(selected.id)}
+                    onClick={() => setConfirmDeleteOpen(true)}
                     className="p-2 rounded-lg text-[#A1A1AA] hover:text-red-400 hover:bg-white/[0.06]"
                     aria-label="Delete playlist"
                   >
@@ -292,6 +295,27 @@ export function PlaylistsPage() {
             </div>
           )}
         </div>
+      )}
+
+      {selected && (
+        <ConfirmDeleteModal
+          open={confirmDeleteOpen}
+          title={`Delete playlist "${selected.name}"?`}
+          description={`This removes "${selected.name}" (${playlistTracks.length} ${playlistTracks.length === 1 ? 'track' : 'tracks'}) from your playlists.`}
+          detail="Songs themselves are never deleted, and you can restore this playlist from Recently Deleted or via the Undo button."
+          confirmLabel="Move to Trash"
+          busy={deleting}
+          onCancel={() => setConfirmDeleteOpen(false)}
+          onConfirm={async () => {
+            setDeleting(true);
+            try {
+              await deletePlaylist(selected.id);
+              setConfirmDeleteOpen(false);
+            } finally {
+              setDeleting(false);
+            }
+          }}
+        />
       )}
     </div>
   );

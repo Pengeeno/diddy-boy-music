@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { RotateCcw, SlidersHorizontal, X } from 'lucide-react';
 import { useMusic } from '../context/MusicContext';
 import { AUDIO_PRESETS, audioEngine, EQ_LABELS, isTapeVarispeedActive } from '../lib/audioEngine';
@@ -15,6 +16,15 @@ const PRESET_ORDER: Exclude<AudioPresetId, 'custom'>[] = [
 export function AudioEffectsDrawer() {
   const { effects, effectsOpen, setEffectsOpen, setEffectsPreset, updateEffects, resetEffects } =
     useMusic();
+  const [directFallback, setDirectFallback] = useState(() => audioEngine.isDirectFallbackActive());
+  const [retryingFx, setRetryingFx] = useState(false);
+
+  useEffect(() => {
+    setDirectFallback(audioEngine.isDirectFallbackActive());
+    return audioEngine.onPlaybackModeChange((isDirect) => {
+      setDirectFallback(isDirect);
+    });
+  }, [effectsOpen]);
 
   if (!effectsOpen) return null;
 
@@ -30,7 +40,16 @@ export function AudioEffectsDrawer() {
     Math.abs(naturalSemitones) < 0.05
       ? '0.0 st'
       : `${naturalSemitones > 0 ? '+' : ''}${naturalSemitones.toFixed(1)} st`;
-  const directFallback = audioEngine.isDirectFallbackActive();
+
+  const handleRetryFx = async () => {
+    setRetryingFx(true);
+    try {
+      const ok = await audioEngine.retryFxPlayback();
+      setDirectFallback(!ok);
+    } finally {
+      setRetryingFx(false);
+    }
+  };
 
   return (
     <div
@@ -150,11 +169,20 @@ export function AudioEffectsDrawer() {
                   {tapeLinked ? 'Tape On' : 'Tape Off'}
                 </button>
               </div>
-              <span className="font-mono-tabular text-[#A1A1AA] shrink-0">
+              <button
+                type="button"
+                onClick={() =>
+                  tapeLinked
+                    ? updateEffects({ speed: 1, preset: 'custom' })
+                    : updateEffects({ pitch: 0, linkPitchToSpeed: false, preset: 'custom' })
+                }
+                className="font-mono-tabular text-[#A1A1AA] hover:text-[#F4F3EF] shrink-0 transition-colors"
+                title={tapeLinked ? 'Reset speed to 1.00×' : 'Reset pitch to 0 st'}
+              >
                 {tapeLinked
                   ? formattedNatural
                   : `${effects.pitch > 0 ? '+' : ''}${effects.pitch} st`}
-              </span>
+              </button>
             </div>
             <input
               type="range"
@@ -173,13 +201,27 @@ export function AudioEffectsDrawer() {
             />
             {tapeLinked ? (
               <p className="text-[10px] text-[#71717A] leading-relaxed">
-                Pitch follows playback speed naturally — clean, artifact-free tape sound.
+                Linked to speed for clean tape sound. Drag slider or tap Tape On to shift pitch independently.
               </p>
-            ) : directFallback && Math.abs(effects.pitch) > 0 ? (
-              <p className="text-[10px] text-amber-400/90 leading-relaxed">
-                Direct stream active: enable Tape mode for pitch shift without bucket CORS.
+            ) : directFallback ? (
+              <div className="flex items-start justify-between gap-2 text-[10px] leading-relaxed">
+                <p className="text-amber-400/90">
+                  Independent pitch needs CORS enabled on the Firebase Storage bucket.
+                </p>
+                <button
+                  type="button"
+                  onClick={handleRetryFx}
+                  disabled={retryingFx}
+                  className="shrink-0 text-[var(--accent)] hover:underline font-medium disabled:opacity-50"
+                >
+                  {retryingFx ? 'Checking…' : 'Retry FX'}
+                </button>
+              </div>
+            ) : (
+              <p className="text-[10px] text-[#71717A] leading-relaxed">
+                Shifts pitch cleanly without changing playback speed.
               </p>
-            ) : null}
+            )}
           </div>
 
           <div className="space-y-1.5">

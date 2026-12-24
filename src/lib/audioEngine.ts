@@ -358,19 +358,26 @@ async function renderSampleLoopBuffer(presetName: string, targetSampleRate = 441
 }
 
 /**
- * 4-tap window-normalized granular overlap-add real-time pitch shifter using ScriptProcessorNode.
- * Shifts pitch independently from playback speed (-12 to +12 semitones) with a larger grain,
- * safety read-head margin, and ring buffer clearing on exit from bypass for smoother tone.
+ * 2-tap Waveform Similarity Overlap-Add (WSOLA) real-time pitch shifter.
+ * Uses coarse-to-fine normalized cross-correlation to phase-align each new grain
+ * with the outgoing tap, avoiding comb-filtering, slapback, and clicks while
+ * shifting pitch independently from playback speed (-12 to +12 semitones).
  */
 class RealtimePitchShifter {
   private readonly bufferSize = 2048;
-  private readonly grainSize = 4096;
-  private readonly minDelay = 128;
   private readonly ringSize = 16384;
+  private readonly mask = 16383;
+  private readonly hop = 1024;
+  private readonly corrLen = 192;
+  private readonly searchMax = 384;
+  private readonly minMargin = 256;
   private readonly ringL: Float32Array;
   private readonly ringR: Float32Array;
+  private readonly fadeTable: Float32Array;
   private writeIndex = 0;
-  private readonly phases = new Float64Array([0, 0.25, 0.5, 0.75]);
+  private oldDelay = 1024;
+  private newDelay = 1024;
+  private fadeSample = 0;
   private semitones = 0;
   private wasBypassed = true;
   readonly node: ScriptProcessorNode;
@@ -378,6 +385,10 @@ class RealtimePitchShifter {
   constructor(ctx: AudioContext) {
     this.ringL = new Float32Array(this.ringSize);
     this.ringR = new Float32Array(this.ringSize);
+    this.fadeTable = new Float32Array(this.hop);
+    for (let k = 0; k < this.hop; k += 1) {
+      this.fadeTable[k] = 0.5 * (1 - Math.cos((Math.PI * k) / this.hop));
+    }
     this.node = ctx.createScriptProcessor(this.bufferSize, 2, 2);
 
     this.node.onaudioprocess = (event) => {
@@ -394,60 +405,149 @@ class RealtimePitchShifter {
         return;
       }
 
+      const pitchRatio = Math.pow(2, this.semitones / 12);
+      const delta = 1 - pitchRatio;
+      const ringL = this.ringL;
+      const ringR = this.ringR;
+      const mask = this.mask;
+      const maxDelay = this.ringSize - 4;
+      const hop = this.hop;
+      const fadeTable = this.fadeTable;
+
       if (this.wasBypassed) {
-        this.ringL.fill(0);
-        this.ringR.fill(0);
+        ringL.fill(0);
+        ringR.fill(0);
         this.writeIndex = 0;
-        this.phases[0] = 0;
-        this.phases[1] = 0.25;
-        this.phases[2] = 0.5;
-        this.phases[3] = 0.75;
+        const base = this.getBaseDelay(pitchRatio);
+        this.oldDelay = base;
+        this.newDelay = base;
+        this.fadeSample = 0;
         this.wasBypassed = false;
       }
 
-      const pitchRatio = Math.pow(2, this.semitones / 12);
-      const rateDelta = (1 - pitchRatio) / this.grainSize;
-      const ringSize = this.ringSize;
-      const grainSize = this.grainSize;
-      const minDelay = this.minDelay;
-      const twoPi = 2 * Math.PI;
-      const phases = this.phases;
-      const ringL = this.ringL;
-      const ringR = this.ringR;
-
       for (let i = 0; i < inL.length; i += 1) {
-        ringL[this.writeIndex] = inL[i];
-        ringR[this.writeIndex] = inR[i];
+        const wIdx = this.writeIndex;
+        ringL[wIdx] = inL[i];
+        ringR[wIdx] = inR[i];
 
-        let sumL = 0;
-        let sumR = 0;
+        // Read outgoing tap
+        const oldPos = wIdx - this.oldDelay;
+        const o0 = Math.floor(oldPos);
+        const oFrac = oldPos - o0;
+        const oA = o0 & mask;
+        const oB = (o0 + 1) & mask;
+        const oldL = ringL[oA] + oFrac * (ringL[oB] - ringL[oA]);
+        const oldR = ringR[oA] + oFrac * (ringR[oB] - ringR[oA]);
 
-        for (let t = 0; t < 4; t += 1) {
-          let p = phases[t] + rateDelta;
-          p = p - Math.floor(p);
-          phases[t] = p;
+        // Read incoming phase-aligned tap
+        const newPos = wIdx - this.newDelay;
+        const n0 = Math.floor(newPos);
+        const nFrac = newPos - n0;
+        const nA = n0 & mask;
+        const nB = (n0 + 1) & mask;
+        const newL = ringL[nA] + nFrac * (ringL[nB] - ringL[nA]);
+        const newR = ringR[nA] + nFrac * (ringR[nB] - ringR[nA]);
 
-          const delay = minDelay + p * grainSize;
-          const win = 0.5 * (1 - Math.cos(twoPi * p));
+        const wNew = fadeTable[this.fadeSample];
+        const wOld = 1 - wNew;
+        outL[i] = oldL * wOld + newL * wNew;
+        outR[i] = oldR * wOld + newR * wNew;
 
-          let readIdx = this.writeIndex - delay;
-          if (readIdx < 0) readIdx += ringSize;
+        this.writeIndex = (wIdx + 1) & mask;
+        this.oldDelay = Math.max(4, Math.min(maxDelay, this.oldDelay + delta));
+        this.newDelay = Math.max(4, Math.min(maxDelay, this.newDelay + delta));
+        this.fadeSample += 1;
 
-          const i0 = readIdx | 0;
-          const i1 = i0 + 1 < ringSize ? i0 + 1 : 0;
-          const frac = readIdx - i0;
-
-          sumL += (ringL[i0] + frac * (ringL[i1] - ringL[i0])) * win;
-          sumR += (ringR[i0] + frac * (ringR[i1] - ringR[i0])) * win;
+        if (this.fadeSample >= hop) {
+          this.oldDelay = this.newDelay;
+          this.newDelay = this.findBestNewDelay(this.writeIndex, this.oldDelay, pitchRatio);
+          this.fadeSample = 0;
         }
-
-        // Sum of 4 quarter-shifted Hann windows equals exactly 2.0
-        outL[i] = sumL * 0.5;
-        outR[i] = sumR * 0.5;
-
-        this.writeIndex = this.writeIndex + 1 < ringSize ? this.writeIndex + 1 : 0;
       }
     };
+  }
+
+  private getBaseDelay(pitchRatio: number): number {
+    if (pitchRatio >= 1) {
+      return this.minMargin + this.searchMax + 2 * this.hop * (pitchRatio - 1);
+    }
+    return this.minMargin + this.searchMax;
+  }
+
+  private findBestNewDelay(writeIdx: number, oldDelay: number, pitchRatio: number): number {
+    const ringL = this.ringL;
+    const ringR = this.ringR;
+    const mask = this.mask;
+    const maxSafe = this.ringSize - 512;
+    const minSafe = this.minMargin;
+    const refDelay = Math.max(minSafe, Math.min(maxSafe, Math.round(oldDelay)));
+    const baseDelay = Math.max(
+      minSafe + this.searchMax,
+      Math.min(maxSafe - this.searchMax, Math.round(this.getBaseDelay(pitchRatio))),
+    );
+    const refStart = writeIdx - refDelay;
+    const corrLen = this.corrLen;
+
+    // Quick energy check on reference segment (skip search during silence)
+    let refEnergy = 0;
+    for (let m = 0; m < corrLen; m += 4) {
+      const idx = (refStart + m) & mask;
+      const s = ringL[idx] + ringR[idx];
+      refEnergy += s * s;
+    }
+    if (refEnergy < 1e-6) {
+      return baseDelay;
+    }
+
+    // Coarse normalized cross-correlation search
+    let bestOffset = 0;
+    let bestScore = -Infinity;
+    for (let offset = -this.searchMax; offset <= this.searchMax; offset += 4) {
+      const candDelay = baseDelay + offset;
+      const candStart = writeIdx - candDelay;
+      let dot = 0;
+      let candEnergy = 0;
+      for (let m = 0; m < corrLen; m += 4) {
+        const rIdx = (refStart + m) & mask;
+        const cIdx = (candStart + m) & mask;
+        const rv = ringL[rIdx] + ringR[rIdx];
+        const cv = ringL[cIdx] + ringR[cIdx];
+        dot += rv * cv;
+        candEnergy += cv * cv;
+      }
+      const score = dot / Math.sqrt(candEnergy + 1e-8);
+      if (score > bestScore) {
+        bestScore = score;
+        bestOffset = offset;
+      }
+    }
+
+    // Fine single-sample refinement around coarse peak
+    const fineCenter = bestOffset;
+    const fineMin = Math.max(-this.searchMax, fineCenter - 3);
+    const fineMax = Math.min(this.searchMax, fineCenter + 3);
+    bestScore = -Infinity;
+    for (let offset = fineMin; offset <= fineMax; offset += 1) {
+      const candDelay = baseDelay + offset;
+      const candStart = writeIdx - candDelay;
+      let dot = 0;
+      let candEnergy = 0;
+      for (let m = 0; m < corrLen; m += 2) {
+        const rIdx = (refStart + m) & mask;
+        const cIdx = (candStart + m) & mask;
+        const rv = ringL[rIdx] + ringR[rIdx];
+        const cv = ringL[cIdx] + ringR[cIdx];
+        dot += rv * cv;
+        candEnergy += cv * cv;
+      }
+      const score = dot / Math.sqrt(candEnergy + 1e-8);
+      if (score > bestScore) {
+        bestScore = score;
+        bestOffset = offset;
+      }
+    }
+
+    return Math.max(minSafe, Math.min(maxSafe, baseDelay + bestOffset));
   }
 
   setSemitones(val: number): void {
@@ -502,6 +602,8 @@ export class VesperAudioEngine {
   private onProgressCb: ((snap: AudioProgressSnapshot) => void) | null = null;
   private onEndedCb: (() => void) | null = null;
   private onErrorCb: ((msg: string) => void) | null = null;
+  private playbackModeListeners = new Set<(direct: boolean) => void>();
+  private currentAudioUrl = '';
 
   private ensureGraph(): AudioContext {
     if (this.ctx) {
@@ -662,6 +764,18 @@ export class VesperAudioEngine {
     this.onErrorCb = handlers.onError;
   }
 
+  onPlaybackModeChange(listener: (direct: boolean) => void): () => void {
+    this.playbackModeListeners.add(listener);
+    return () => {
+      this.playbackModeListeners.delete(listener);
+    };
+  }
+
+  private emitPlaybackMode(): void {
+    const direct = this.isDirectFallbackActive();
+    this.playbackModeListeners.forEach((cb) => cb(direct));
+  }
+
   private stopSampleSource(): void {
     if (this.activeSampleSource) {
       try {
@@ -725,6 +839,7 @@ export class VesperAudioEngine {
 
     if (track.audioUrl) {
       this.mode = 'file';
+      this.currentAudioUrl = track.audioUrl;
       const origin = this.getUrlOrigin(track.audioUrl);
       const shouldTryFx = Boolean(this.audioEl && (!origin || !this.corsBlockedOrigins.has(origin)));
 
@@ -738,6 +853,7 @@ export class VesperAudioEngine {
         this.directAudioEl.volume = this.muted ? 0 : this.volume;
         this.directAudioEl.muted = this.muted;
         this.applyEffects(this.effects);
+        this.emitPlaybackMode();
         try {
           await this.directAudioEl.play();
           if (reqId === this.loadRequestId) this.isPlaying = true;
@@ -766,7 +882,10 @@ export class VesperAudioEngine {
         try {
           await this.audioEl.play();
           this.isTryingFxFallback = false;
-          if (reqId === this.loadRequestId) this.isPlaying = true;
+          if (reqId === this.loadRequestId) {
+            this.isPlaying = true;
+            this.emitPlaybackMode();
+          }
           return;
         } catch (err) {
           this.isTryingFxFallback = false;
@@ -792,6 +911,8 @@ export class VesperAudioEngine {
 
     // Clearly labelled sample demo synthesis track
     this.mode = 'sample';
+    this.currentAudioUrl = '';
+    this.emitPlaybackMode();
     const preset = track.sampleSynthPreset || 'anthem-gold';
     this.activeSamplePreset = preset;
     this.sampleTrackDuration = Math.max(10, track.duration || 180);
@@ -806,6 +927,81 @@ export class VesperAudioEngine {
     this.startSampleBuffer(buffer, 0);
     this.isPlaying = true;
     this.startSampleLoopTicker();
+  }
+
+  /**
+   * Attempts to re-attach the currently loaded audio track to the Web Audio FX graph
+   * (useful right after enabling CORS headers on the storage bucket).
+   */
+  async retryFxPlayback(): Promise<boolean> {
+    if (this.mode !== 'file' || !this.currentAudioUrl || !this.audioEl || !this.directAudioEl) {
+      return false;
+    }
+    const url = this.currentAudioUrl;
+    const origin = this.getUrlOrigin(url);
+    if (origin) this.corsBlockedOrigins.delete(origin);
+
+    const savedTime = this.getActiveFileEl()?.currentTime ?? 0;
+    const wasPlaying = this.isPlaying;
+    const reqId = ++this.loadRequestId;
+
+    this.ensureGraph();
+    this.directAudioEl.pause();
+    this.fileElMode = 'fx';
+    this.isTryingFxFallback = true;
+    this.audioEl.src = '';
+    this.audioEl.src = url;
+    this.audioEl.load();
+    this.applyEffects(this.effects);
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const el = this.audioEl;
+        if (!el) return reject(new Error('No audio element'));
+        const onReady = () => {
+          cleanup();
+          resolve();
+        };
+        const onFail = () => {
+          cleanup();
+          reject(new Error('CORS blocked'));
+        };
+        const cleanup = () => {
+          el.removeEventListener('canplay', onReady);
+          el.removeEventListener('error', onFail);
+        };
+        el.addEventListener('canplay', onReady, { once: true });
+        el.addEventListener('error', onFail, { once: true });
+      });
+
+      this.isTryingFxFallback = false;
+      if (reqId !== this.loadRequestId) return false;
+      if (savedTime > 0) {
+        this.audioEl.currentTime = savedTime;
+      }
+      if (wasPlaying) {
+        await this.audioEl.play();
+        this.isPlaying = true;
+      }
+      this.emitPlaybackMode();
+      return true;
+    } catch {
+      this.isTryingFxFallback = false;
+      if (reqId !== this.loadRequestId) return false;
+      if (origin && origin !== window.location.origin) {
+        this.corsBlockedOrigins.add(origin);
+      }
+      this.fileElMode = 'direct';
+      if (savedTime > 0) {
+        this.directAudioEl.currentTime = savedTime;
+      }
+      if (wasPlaying) {
+        await this.directAudioEl.play().catch(() => {});
+        this.isPlaying = !this.directAudioEl.paused;
+      }
+      this.emitPlaybackMode();
+      return false;
+    }
   }
 
   private startSampleBuffer(buffer: AudioBuffer, offsetSeconds: number): void {

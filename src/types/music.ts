@@ -124,6 +124,21 @@ export interface PlayHistoryEvent {
   playedAt: string | unknown;
 }
 
+export type TrashEntityType = 'release' | 'track' | 'artist' | 'artwork' | 'playlist';
+
+export interface TrashItem {
+  id: string;
+  ownerId: string;
+  entityType: TrashEntityType;
+  originalId: string;
+  title: string;
+  subtitle: string;
+  coverUrl: string;
+  itemCount: number;
+  payloadJson: string;
+  deletedAt: string | unknown;
+}
+
 export type AudioPresetId =
   | 'original'
   | 'sped-up'

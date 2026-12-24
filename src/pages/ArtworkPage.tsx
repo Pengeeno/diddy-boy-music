@@ -162,7 +162,7 @@ export function ArtworkPage() {
     try {
       for (const dup of removableDuplicates) {
         try {
-          await removeArtwork(dup.id);
+          await removeArtwork(dup.id, { skipTrash: true });
           removed += 1;
         } catch (err) {
           console.warn('Could not remove duplicate artwork:', dup.id, err);

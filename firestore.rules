@@ -233,6 +233,27 @@ service cloud.firestore {
         data.playedAt is timestamp;
     }
 
+    function isValidTrashItem(data) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'entityType', 'originalId', 'title', 'subtitle',
+          'coverUrl', 'itemCount', 'payloadJson', 'deletedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerId', 'entityType', 'originalId', 'title', 'subtitle',
+          'coverUrl', 'itemCount', 'payloadJson', 'deletedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+        data.entityType in ['release', 'track', 'artist', 'artwork', 'playlist'] &&
+        isValidId(data.originalId) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        isValidOptionalString(data, 'subtitle', 240) &&
+        isValidOptionalString(data, 'coverUrl', 1500) &&
+        data.itemCount is number && data.itemCount >= 0 && data.itemCount <= 1000 &&
+        data.payloadJson is string && data.payloadJson.size() >= 2 && data.payloadJson.size() <= 250000 &&
+        data.deletedAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     // Admins registry (read-only for self/admin, no client writes)
@@ -327,6 +348,18 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time;
       allow delete: if (isAdmin() || isDocOwner()) && isValidId(artworkId);
+    }
+
+    // Trash / Recently Deleted (private snapshots for recovery; owner or admin only)
+    match /trash/{trashId} {
+      allow get: if isValidId(trashId) && (isDocOwner() || isAdmin());
+      allow list: if isDocOwner() || isAdmin();
+      allow create: if isVerified() && isValidId(trashId) && isValidTrashItem(incoming()) &&
+        incoming().id == trashId &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().deletedAt == request.time;
+      allow update: if false;
+      allow delete: if (isAdmin() || isDocOwner()) && isValidId(trashId);
     }
 
     // Users (PII isolated to owner or admin)

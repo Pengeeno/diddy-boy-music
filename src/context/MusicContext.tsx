@@ -27,8 +27,10 @@ import {
   deletePlaylistDoc,
   deleteReleaseWithTracks,
   deleteTrackDoc,
+  deleteTrashItemDoc,
   ensureUserProfile,
   fetchCatalogData,
+  fetchTrashItems,
   fetchUserHistory,
   fetchUserPlaylists,
   recordPlayEvent,
@@ -38,6 +40,7 @@ import {
   savePlaylistDoc,
   saveReleaseDoc,
   saveTrackDoc,
+  saveTrashItemDoc,
   updateReleaseCoverWithTracks,
   updateUserLibraryLists,
 } from '../lib/firestoreService';
@@ -52,14 +55,22 @@ import type {
   Release,
   RepeatMode,
   Track,
+  TrashItem,
   UserProfile,
 } from '../types/music';
 import { safeId } from '../types/music';
+
+interface ToastAction {
+  actionLabel: string;
+  onAction: () => void;
+}
 
 interface ToastItem {
   id: string;
   message: string;
   tone: 'info' | 'success' | 'error';
+  actionLabel?: string;
+  onAction?: () => void;
 }
 
 interface MusicContextValue {
@@ -104,7 +115,14 @@ interface MusicContextValue {
   removeTrack: (trackId: string) => Promise<void>;
   reorderReleaseTracks: (releaseId: string, orderedTracks: Track[]) => Promise<void>;
   upsertArtwork: (artwork: Artwork, isNew: boolean) => Promise<void>;
-  removeArtwork: (artworkId: string) => Promise<void>;
+  removeArtwork: (artworkId: string, opts?: { skipTrash?: boolean }) => Promise<void>;
+
+  // Recently Deleted / Trash Recovery
+  trashItems: TrashItem[];
+  trashLoading: boolean;
+  restoreTrashItem: (trashId: string) => Promise<void>;
+  permanentlyDeleteTrashItem: (trashId: string) => Promise<void>;
+  emptyTrash: () => Promise<void>;
 
   // Personal Library
   profile: UserProfile | null;
@@ -166,7 +184,7 @@ interface MusicContextValue {
 
   // Toasts
   toasts: ToastItem[];
-  notify: (message: string, tone?: 'info' | 'success' | 'error') => void;
+  notify: (message: string, tone?: 'info' | 'success' | 'error', action?: ToastAction) => void;
   dismissToast: (id: string) => void;
 }
 
@@ -203,6 +221,8 @@ export function MusicProvider({ children }: { children: ReactNode }) {
   const [cloudReleases, setCloudReleases] = useState<Release[]>([]);
   const [cloudTracks, setCloudTracks] = useState<Track[]>([]);
   const [cloudArtworks, setCloudArtworks] = useState<Artwork[]>([]);
+  const [trashItems, setTrashItems] = useState<TrashItem[]>([]);
+  const [trashLoading, setTrashLoading] = useState(false);
   const [catalogLoading, setCatalogLoading] = useState(true);
   const [catalogError, setCatalogError] = useState<string | null>(null);
 
@@ -256,13 +276,22 @@ export function MusicProvider({ children }: { children: ReactNode }) {
   repeatRef.current = repeat;
   shuffleRef.current = shuffle;
 
-  const notify = useCallback((message: string, tone: 'info' | 'success' | 'error' = 'info') => {
-    const id = safeId('toast');
-    setToasts((prev) => [...prev.slice(-3), { id, message, tone }]);
-    window.setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 3800);
-  }, []);
+  const notify = useCallback(
+    (message: string, tone: 'info' | 'success' | 'error' = 'info', action?: ToastAction) => {
+      const id = safeId('toast');
+      setToasts((prev) => [
+        ...prev.slice(-3),
+        { id, message, tone, actionLabel: action?.actionLabel, onAction: action?.onAction },
+      ]);
+      window.setTimeout(
+        () => {
+          setToasts((prev) => prev.filter((t) => t.id !== id));
+        },
+        action ? 7200 : 3800,
+      );
+    },
+    [],
+  );
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -368,6 +397,29 @@ export function MusicProvider({ children }: { children: ReactNode }) {
       cancelled = true;
     };
   }, [authReady, user]);
+
+  useEffect(() => {
+    if (!authReady) return;
+    if (!user || !user.emailVerified) {
+      setTrashItems([]);
+      return;
+    }
+    let cancelled = false;
+    setTrashLoading(true);
+    void (async () => {
+      try {
+        const items = await fetchTrashItems(user.uid, isAdmin);
+        if (!cancelled) setTrashItems(items);
+      } catch (err) {
+        console.warn('Could not load Recently Deleted items:', err);
+      } finally {
+        if (!cancelled) setTrashLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user, isAdmin]);
 
   useEffect(() => {
     if (currentTrack?.coverUrl) {
@@ -832,15 +884,144 @@ export function MusicProvider({ children }: { children: ReactNode }) {
     [user, notify],
   );
 
-  const deletePlaylist = useCallback(
-    async (playlistId: string) => {
-      setPlaylists((prev) => prev.filter((p) => p.id !== playlistId));
-      if (user && user.emailVerified) {
-        await deletePlaylistDoc(user.uid, playlistId);
+  const restoreTrashItem = useCallback(
+    async (trashId: string, overrideItem?: TrashItem) => {
+      if (!user || !user.emailVerified) throw new Error('Sign in required to restore items.');
+      const entry = overrideItem || trashItems.find((t) => t.id === trashId);
+      if (!entry) throw new Error('That deleted item could not be found.');
+
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(entry.payloadJson) as Record<string, unknown>;
+      } catch {
+        throw new Error('Could not read the saved backup snapshot for this item.');
       }
-      notify('Playlist deleted', 'info');
+
+      if (entry.entityType === 'release') {
+        const rel = parsed.release as Release | undefined;
+        const childTracks = (parsed.tracks as Track[] | undefined) || [];
+        const autoArt = parsed.autoArtwork as Artwork | null | undefined;
+        if (!rel) throw new Error('Missing release data in backup snapshot.');
+        const relExists = releases.some((r) => r.id === rel.id);
+        await saveReleaseDoc(rel, user.uid, !relExists);
+        for (const t of childTracks) {
+          const trackExists = tracks.some((existing) => existing.id === t.id);
+          await saveTrackDoc(t, user.uid, !trackExists);
+        }
+        if (autoArt) {
+          const artExists = artworks.some((a) => a.id === autoArt.id);
+          await saveArtworkDoc(autoArt, user.uid, !artExists);
+        }
+        await refreshCatalog();
+      } else if (entry.entityType === 'track') {
+        const trk = parsed.track as Track | undefined;
+        if (!trk) throw new Error('Missing track data in backup snapshot.');
+        const trackExists = tracks.some((existing) => existing.id === trk.id);
+        await saveTrackDoc(trk, user.uid, !trackExists);
+        const rel = releases.find((r) => r.id === trk.releaseId);
+        if (rel) {
+          const siblings = tracks.filter((t) => t.releaseId === rel.id && t.id !== trk.id);
+          const allForRel = [...siblings, trk];
+          await saveReleaseDoc(
+            {
+              ...rel,
+              trackCount: allForRel.length,
+              totalDuration: allForRel.reduce((acc, t) => acc + (t.duration || 0), 0),
+            },
+            rel.ownerId || user.uid,
+            false,
+          );
+        }
+        await refreshCatalog();
+      } else if (entry.entityType === 'artist') {
+        const art = parsed.artist as Artist | undefined;
+        if (!art) throw new Error('Missing artist data in backup snapshot.');
+        const artistExists = artists.some((a) => a.id === art.id);
+        await saveArtistDoc(art, user.uid, !artistExists);
+        await refreshCatalog();
+      } else if (entry.entityType === 'artwork') {
+        const img = parsed.artwork as Artwork | undefined;
+        if (!img) throw new Error('Missing artwork data in backup snapshot.');
+        const artExists = artworks.some((a) => a.id === img.id);
+        await saveArtworkDoc(img, user.uid, !artExists);
+        await refreshCatalog();
+      } else if (entry.entityType === 'playlist') {
+        const pl = parsed.playlist as Playlist | undefined;
+        if (!pl) throw new Error('Missing playlist data in backup snapshot.');
+        const plExists = playlists.some((p) => p.id === pl.id);
+        await savePlaylistDoc(user.uid, pl, !plExists);
+        setPlaylists((prev) => (plExists ? prev.map((p) => (p.id === pl.id ? pl : p)) : [pl, ...prev]));
+      }
+
+      await deleteTrashItemDoc(entry.id);
+      setTrashItems((prev) => prev.filter((t) => t.id !== entry.id));
+      notify(`Restored "${entry.title}"`, 'success');
+    },
+    [user, trashItems, releases, tracks, artists, artworks, playlists, refreshCatalog, notify],
+  );
+
+  const permanentlyDeleteTrashItem = useCallback(
+    async (trashId: string) => {
+      if (!user || !user.emailVerified) throw new Error('Sign in required.');
+      await deleteTrashItemDoc(trashId);
+      setTrashItems((prev) => prev.filter((t) => t.id !== trashId));
+      notify('Permanently deleted', 'info');
     },
     [user, notify],
+  );
+
+  const emptyTrash = useCallback(async () => {
+    if (!user || !user.emailVerified) throw new Error('Sign in required.');
+    const snapshot = [...trashItems];
+    await Promise.all(snapshot.map((item) => deleteTrashItemDoc(item.id)));
+    setTrashItems([]);
+    notify('Recently Deleted emptied', 'info');
+  }, [user, trashItems, notify]);
+
+  const deletePlaylist = useCallback(
+    async (playlistId: string) => {
+      const target = playlists.find((p) => p.id === playlistId);
+      if (user && user.emailVerified && target) {
+        const savedTrash = await saveTrashItemDoc(
+          {
+            id: safeId('trash'),
+            ownerId: user.uid,
+            entityType: 'playlist',
+            originalId: target.id,
+            title: target.name,
+            subtitle: `Playlist · ${target.trackIds.length} ${target.trackIds.length === 1 ? 'track' : 'tracks'}`,
+            coverUrl: target.coverUrl || '',
+            itemCount: target.trackIds.length,
+            payloadJson: JSON.stringify({ playlist: { ...target, createdAt: undefined, updatedAt: undefined } }),
+            deletedAt: '',
+          },
+          user.uid,
+        );
+        setTrashItems((prev) => [savedTrash, ...prev]);
+        setPlaylists((prev) => prev.filter((p) => p.id !== playlistId));
+        await deletePlaylistDoc(user.uid, playlistId);
+        notify(`Moved "${target.name}" to Trash`, 'info', {
+          actionLabel: 'Undo',
+          onAction: () => {
+            void restoreTrashItem(savedTrash.id, savedTrash);
+          },
+        });
+        return;
+      }
+
+      setPlaylists((prev) => prev.filter((p) => p.id !== playlistId));
+      if (target) {
+        notify(`Deleted "${target.name}"`, 'info', {
+          actionLabel: 'Undo',
+          onAction: () => {
+            setPlaylists((prev) => (prev.some((p) => p.id === target.id) ? prev : [target, ...prev]));
+          },
+        });
+      } else {
+        notify('Playlist deleted', 'info');
+      }
+    },
+    [playlists, user, notify, restoreTrashItem],
   );
 
   const addTrackToPlaylist = useCallback(
@@ -899,11 +1080,44 @@ export function MusicProvider({ children }: { children: ReactNode }) {
   const removeArtist = useCallback(
     async (artistId: string) => {
       if (!user || !user.emailVerified) throw new Error('Sign in required.');
+      const target = artists.find((a) => a.id === artistId);
+      let savedTrash: TrashItem | null = null;
+      if (target) {
+        savedTrash = await saveTrashItemDoc(
+          {
+            id: safeId('trash'),
+            ownerId: user.uid,
+            entityType: 'artist',
+            originalId: target.id,
+            title: target.name,
+            subtitle: `Artist${target.origin ? ` · ${target.origin}` : ''}`,
+            coverUrl: target.avatarUrl || '',
+            itemCount: 1,
+            payloadJson: JSON.stringify({
+              artist: { ...target, createdAt: undefined, updatedAt: undefined },
+            }),
+            deletedAt: '',
+          },
+          user.uid,
+        );
+        setTrashItems((prev) => [savedTrash!, ...prev]);
+      }
       await deleteArtistDoc(artistId);
       await refreshCatalog();
-      notify('Artist deleted', 'info');
+      notify(
+        target ? `Moved "${target.name}" to Trash` : 'Artist moved to Trash',
+        'info',
+        savedTrash
+          ? {
+              actionLabel: 'Undo',
+              onAction: () => {
+                void restoreTrashItem(savedTrash!.id, savedTrash!);
+              },
+            }
+          : undefined,
+      );
     },
-    [user, refreshCatalog, notify],
+    [user, artists, refreshCatalog, notify, restoreTrashItem],
   );
 
   const syncCoverArtwork = useCallback(
@@ -1034,10 +1248,45 @@ export function MusicProvider({ children }: { children: ReactNode }) {
   const removeRelease = useCallback(
     async (releaseId: string) => {
       if (!user || !user.emailVerified) throw new Error('Sign in required.');
-      const childIds = tracks.filter((t) => t.releaseId === releaseId).map((t) => t.id);
-      await deleteReleaseWithTracks(releaseId, childIds);
+      const targetRelease = releases.find((r) => r.id === releaseId);
+      const childTracks = tracks.filter((t) => t.releaseId === releaseId);
+      const childIds = childTracks.map((t) => t.id);
       const autoArtId = `rel-cover-${releaseId}`.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
-      if (artworks.some((a) => a.id === autoArtId)) {
+      const autoArt = artworks.find((a) => a.id === autoArtId) || null;
+
+      let savedTrash: TrashItem | null = null;
+      if (targetRelease) {
+        const typeLabel =
+          targetRelease.type === 'ep'
+            ? 'EP'
+            : targetRelease.type === 'single'
+              ? 'Single'
+              : 'Album';
+        const trackWord = childTracks.length === 1 ? 'track' : 'tracks';
+        savedTrash = await saveTrashItemDoc(
+          {
+            id: safeId('trash'),
+            ownerId: user.uid,
+            entityType: 'release',
+            originalId: targetRelease.id,
+            title: targetRelease.title,
+            subtitle: `${typeLabel} · ${childTracks.length} ${trackWord} · ${targetRelease.artistName}`,
+            coverUrl: targetRelease.coverUrl || '',
+            itemCount: childTracks.length,
+            payloadJson: JSON.stringify({
+              release: { ...targetRelease, createdAt: undefined, updatedAt: undefined },
+              tracks: childTracks.map((t) => ({ ...t, createdAt: undefined, updatedAt: undefined })),
+              autoArtwork: autoArt ? { ...autoArt, createdAt: undefined, updatedAt: undefined } : null,
+            }),
+            deletedAt: '',
+          },
+          user.uid,
+        );
+        setTrashItems((prev) => [savedTrash!, ...prev]);
+      }
+
+      await deleteReleaseWithTracks(releaseId, childIds);
+      if (autoArt) {
         try {
           await deleteArtworkDoc(autoArtId);
         } catch (err) {
@@ -1050,9 +1299,20 @@ export function MusicProvider({ children }: { children: ReactNode }) {
         setCurrentTrack(null);
       }
       await refreshCatalog();
-      notify('Release deleted', 'info');
+      notify(
+        targetRelease ? `Moved "${targetRelease.title}" to Trash` : 'Release moved to Trash',
+        'info',
+        savedTrash
+          ? {
+              actionLabel: 'Undo',
+              onAction: () => {
+                void restoreTrashItem(savedTrash!.id, savedTrash!);
+              },
+            }
+          : undefined,
+      );
     },
-    [user, tracks, artworks, currentTrack, refreshCatalog, notify],
+    [user, releases, tracks, artworks, currentTrack, refreshCatalog, notify, restoreTrashItem],
   );
 
   const upsertTrack = useCallback(
@@ -1103,6 +1363,27 @@ export function MusicProvider({ children }: { children: ReactNode }) {
     async (trackId: string) => {
       if (!user || !user.emailVerified) throw new Error('Sign in required.');
       const target = tracks.find((t) => t.id === trackId);
+      let savedTrash: TrashItem | null = null;
+      if (target) {
+        savedTrash = await saveTrashItemDoc(
+          {
+            id: safeId('trash'),
+            ownerId: user.uid,
+            entityType: 'track',
+            originalId: target.id,
+            title: target.title,
+            subtitle: `Track · ${target.releaseTitle} · ${target.artistName}`,
+            coverUrl: target.coverUrl || '',
+            itemCount: 1,
+            payloadJson: JSON.stringify({
+              track: { ...target, createdAt: undefined, updatedAt: undefined },
+            }),
+            deletedAt: '',
+          },
+          user.uid,
+        );
+        setTrashItems((prev) => [savedTrash!, ...prev]);
+      }
       await deleteTrackDoc(trackId);
       if (currentTrack?.id === trackId) {
         audioEngine.pause();
@@ -1125,9 +1406,20 @@ export function MusicProvider({ children }: { children: ReactNode }) {
         }
       }
       await refreshCatalog();
-      notify('Track deleted', 'info');
+      notify(
+        target ? `Moved "${target.title}" to Trash` : 'Track moved to Trash',
+        'info',
+        savedTrash
+          ? {
+              actionLabel: 'Undo',
+              onAction: () => {
+                void restoreTrashItem(savedTrash!.id, savedTrash!);
+              },
+            }
+          : undefined,
+      );
     },
-    [user, tracks, currentTrack, releases, refreshCatalog, notify],
+    [user, tracks, currentTrack, releases, refreshCatalog, notify, restoreTrashItem],
   );
 
   const reorderReleaseTracks = useCallback(
@@ -1157,13 +1449,50 @@ export function MusicProvider({ children }: { children: ReactNode }) {
   );
 
   const removeArtwork = useCallback(
-    async (artworkId: string) => {
+    async (artworkId: string, opts?: { skipTrash?: boolean }) => {
       if (!user || !user.emailVerified) throw new Error('Sign in required.');
+      const target = artworks.find((a) => a.id === artworkId);
+      let savedTrash: TrashItem | null = null;
+      if (target && !opts?.skipTrash) {
+        savedTrash = await saveTrashItemDoc(
+          {
+            id: safeId('trash'),
+            ownerId: user.uid,
+            entityType: 'artwork',
+            originalId: target.id,
+            title: target.title,
+            subtitle: `Artwork · ${target.category.replace('-', ' ')}${target.releaseTitle ? ` · ${target.releaseTitle}` : ''}`,
+            coverUrl: target.imageUrl || '',
+            itemCount: 1,
+            payloadJson: JSON.stringify({
+              artwork: { ...target, createdAt: undefined, updatedAt: undefined },
+            }),
+            deletedAt: '',
+          },
+          user.uid,
+        );
+        setTrashItems((prev) => [savedTrash!, ...prev]);
+      }
       await deleteArtworkDoc(artworkId);
       await refreshCatalog();
-      notify('Artwork deleted', 'info');
+      if (opts?.skipTrash) {
+        notify('Artwork deleted', 'info');
+      } else {
+        notify(
+          target ? `Moved "${target.title}" to Trash` : 'Artwork moved to Trash',
+          'info',
+          savedTrash
+            ? {
+                actionLabel: 'Undo',
+                onAction: () => {
+                  void restoreTrashItem(savedTrash!.id, savedTrash!);
+                },
+              }
+            : undefined,
+        );
+      }
     },
-    [user, refreshCatalog, notify],
+    [user, artworks, refreshCatalog, notify, restoreTrashItem],
   );
 
   const value: MusicContextValue = {
@@ -1202,6 +1531,11 @@ export function MusicProvider({ children }: { children: ReactNode }) {
     reorderReleaseTracks,
     upsertArtwork,
     removeArtwork,
+    trashItems,
+    trashLoading,
+    restoreTrashItem,
+    permanentlyDeleteTrashItem,
+    emptyTrash,
     profile,
     playlists,
     history,

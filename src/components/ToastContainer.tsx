@@ -18,7 +18,20 @@ export function ToastContainer() {
                 : 'bg-[#15151A]/95 border-white/10 text-[#F4F3EF]'
           }`}
         >
-          <span>{toast.message}</span>
+          <span className="flex-1 min-w-0">{toast.message}</span>
+          {toast.actionLabel && toast.onAction && (
+            <button
+              type="button"
+              onClick={() => {
+                const fn = toast.onAction;
+                dismissToast(toast.id);
+                fn?.();
+              }}
+              className="shrink-0 px-2.5 py-1 rounded-md text-[11px] font-semibold bg-[var(--accent)] text-[#09090B] hover:brightness-110 transition-all"
+            >
+              {toast.actionLabel}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => dismissToast(toast.id)}

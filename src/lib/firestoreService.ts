@@ -22,6 +22,7 @@ import type {
   Playlist,
   Release,
   Track,
+  TrashItem,
   UserProfile,
 } from '../types/music';
 import { safeId, slugify } from '../types/music';
@@ -58,6 +59,7 @@ function mapDoc<T>(id: string, data: Record<string, unknown>): T {
   if ('createdAt' in out) out.createdAt = timestampToIso(out.createdAt);
   if ('updatedAt' in out) out.updatedAt = timestampToIso(out.updatedAt);
   if ('playedAt' in out) out.playedAt = timestampToIso(out.playedAt);
+  if ('deletedAt' in out) out.deletedAt = timestampToIso(out.deletedAt);
   return out as T;
 }
 
@@ -490,6 +492,56 @@ export async function deleteArtworkDoc(artworkId: string): Promise<void> {
     await deleteDoc(doc(db, 'artworks', id));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `artworks/${id}`);
+  }
+}
+
+// --- CRUD: Trash / Recently Deleted Recovery ---
+export async function fetchTrashItems(userId: string, isAdmin: boolean): Promise<TrashItem[]> {
+  try {
+    const q = isAdmin
+      ? query(collection(db, 'trash'), limit(150))
+      : query(collection(db, 'trash'), where('ownerId', '==', userId), limit(100));
+    const snap = await getDocs(q);
+    const items = snap.docs.map((d) => mapDoc<TrashItem>(d.id, d.data()));
+    return items.sort((a, b) => String(b.deletedAt || '').localeCompare(String(a.deletedAt || '')));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'trash');
+  }
+}
+
+export async function saveTrashItemDoc(item: TrashItem, ownerId: string): Promise<TrashItem> {
+  const id = cleanId(item.id);
+  const path = `trash/${id}`;
+  const cleanPayload = (item.payloadJson || '{}').slice(0, 250000);
+  const docData = {
+    id,
+    ownerId: clip(ownerId, 128),
+    entityType: item.entityType,
+    originalId: cleanId(item.originalId),
+    title: clip(item.title, 160) || 'Deleted Item',
+    subtitle: clip(item.subtitle, 240),
+    coverUrl: clip(item.coverUrl, 1500),
+    itemCount: Math.max(0, Math.min(1000, Math.round(item.itemCount || 0))),
+    payloadJson: cleanPayload,
+    deletedAt: serverTimestamp(),
+  };
+  try {
+    await setDoc(doc(db, 'trash', id), docData);
+    return {
+      ...docData,
+      deletedAt: new Date().toISOString(),
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function deleteTrashItemDoc(trashId: string): Promise<void> {
+  const id = cleanId(trashId);
+  try {
+    await deleteDoc(doc(db, 'trash', id));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `trash/${id}`);
   }
 }
 
