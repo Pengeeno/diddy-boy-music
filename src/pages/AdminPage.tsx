@@ -31,6 +31,7 @@ import type {
 import { formatDuration, safeId, slugify } from '../types/music';
 import { ConfirmDeleteModal } from '../components/ConfirmDeleteModal';
 import { MediaImage } from '../components/MediaImage';
+import { StorageRecoveryPanel } from '../components/StorageRecoveryPanel';
 
 type AdminTab = 'releases' | 'artists' | 'artwork' | 'trash';
 
@@ -1547,6 +1548,8 @@ export function AdminPage() {
               ))}
             </div>
           )}
+
+          <StorageRecoveryPanel />
         </div>
       )}
 

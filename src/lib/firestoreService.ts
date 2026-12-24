@@ -14,7 +14,14 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { getDownloadURL, ref, uploadBytesResumable } from 'firebase/storage';
+import {
+  getDownloadURL,
+  getMetadata,
+  listAll,
+  ref,
+  uploadBytesResumable,
+  type StorageReference,
+} from 'firebase/storage';
 import type {
   Artist,
   Artwork,
@@ -141,6 +148,132 @@ export function describeStorageError(error: unknown): string {
 }
 
 // --- Audio Metadata Detection ---
+export function extractStorageObjectPath(url: string): string | null {
+  if (!url) return null;
+  try {
+    const match = url.match(/\/o\/([^?#]+)/);
+    return match ? decodeURIComponent(match[1]) : null;
+  } catch {
+    return null;
+  }
+}
+
+export interface OrphanedStorageFile {
+  fullPath: string;
+  name: string;
+  folder: 'audio' | 'artwork';
+  url: string;
+  size: number;
+  contentType: string;
+  timeCreated: string;
+  linked: boolean;
+}
+
+export async function listRecoverableStorageFiles(params: {
+  ownerUids: string[];
+  linkedUrls: string[];
+}): Promise<OrphanedStorageFile[]> {
+  const uniqueUids = Array.from(new Set(params.ownerUids.map((u) => cleanId(u)).filter(Boolean)));
+  const linkedPaths = new Set<string>();
+  const linkedExact = new Set<string>();
+  params.linkedUrls.forEach((url) => {
+    if (!url) return;
+    linkedExact.add(url.trim());
+    const p = extractStorageObjectPath(url);
+    if (p) linkedPaths.add(p);
+  });
+
+  const collectFolderRefs = async (
+    folder: 'audio' | 'artwork',
+  ): Promise<StorageReference[]> => {
+    const refs: StorageReference[] = [];
+    const seen = new Set<string>();
+
+    const scanPrefix = async (path: string) => {
+      try {
+        const res = await listAll(ref(storage, path));
+        res.items.forEach((item) => {
+          if (!seen.has(item.fullPath)) {
+            seen.add(item.fullPath);
+            refs.push(item);
+          }
+        });
+      } catch {
+        // Folder may not exist yet or not be readable; continue scanning other folders
+      }
+    };
+
+    for (const uid of uniqueUids) {
+      await scanPrefix(`${folder}/${uid}`);
+    }
+
+    return refs.slice(0, 160);
+  };
+
+  const [audioRefs, artRefs] = await Promise.all([
+    collectFolderRefs('audio'),
+    collectFolderRefs('artwork'),
+  ]);
+
+  const toFetch: { ref: StorageReference; folder: 'audio' | 'artwork' }[] = [
+    ...audioRefs.map((r) => ({ ref: r, folder: 'audio' as const })),
+    ...artRefs.map((r) => ({ ref: r, folder: 'artwork' as const })),
+  ];
+
+  const results: OrphanedStorageFile[] = [];
+  const batchSize = 8;
+
+  for (let i = 0; i < toFetch.length; i += batchSize) {
+    const batch = toFetch.slice(i, i + batchSize);
+    const settled = await Promise.all(
+      batch.map(async ({ ref: itemRef, folder }) => {
+        try {
+          const [url, meta] = await Promise.all([getDownloadURL(itemRef), getMetadata(itemRef)]);
+          const linked = linkedPaths.has(itemRef.fullPath) || linkedExact.has(url.trim());
+          return {
+            fullPath: itemRef.fullPath,
+            name: itemRef.name,
+            folder,
+            url,
+            size: meta.size || 0,
+            contentType: meta.contentType || '',
+            timeCreated: meta.timeCreated || '',
+            linked,
+          } satisfies OrphanedStorageFile;
+        } catch {
+          return null;
+        }
+      }),
+    );
+    settled.forEach((item) => {
+      if (item) results.push(item);
+    });
+  }
+
+  return results.sort((a, b) => (b.timeCreated || '').localeCompare(a.timeCreated || ''));
+}
+
+export function detectAudioDurationFromUrl(url: string): Promise<number> {
+  return new Promise((resolve) => {
+    const audio = document.createElement('audio');
+    audio.preload = 'metadata';
+    const done = (val: number) => {
+      audio.src = '';
+      resolve(Number.isFinite(val) && val > 0 ? Math.round(val) : 0);
+    };
+    const timer = window.setTimeout(() => done(0), 6000);
+    audio.onloadedmetadata = () => {
+      window.clearTimeout(timer);
+      done(audio.duration);
+    };
+    audio.onerror = () => {
+      window.clearTimeout(timer);
+      done(0);
+    };
+    audio.src = url;
+  });
+}
+
 export function detectAudioDuration(file: File): Promise<number> {
   return new Promise((resolve) => {
     const url = URL.createObjectURL(file);
