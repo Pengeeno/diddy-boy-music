@@ -1,10 +1,13 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
+  FileText,
   Heart,
   ListMusic,
   Pause,
+  Pencil,
   Play,
+  Plus,
   Repeat,
   Repeat1,
   Shuffle,
@@ -15,6 +18,8 @@ import {
 import { useMusic } from '../context/MusicContext';
 import { audioEngine, AUDIO_PRESETS } from '../lib/audioEngine';
 import { formatDuration } from '../types/music';
+import { LyricsEditor } from './LyricsEditor';
+import { LyricsViewer } from './LyricsViewer';
 import { MediaImage } from './MediaImage';
 
 export function NowPlayingModal() {
@@ -26,7 +31,9 @@ export function NowPlayingModal() {
     shuffle,
     repeat,
     nowPlayingOpen,
+    nowPlayingTab,
     setNowPlayingOpen,
+    setNowPlayingTab,
     setQueueOpen,
     setEffectsOpen,
     togglePlayPause,
@@ -39,9 +46,16 @@ export function NowPlayingModal() {
     toggleFavoriteTrack,
     effects,
     navigate,
+    lyricsMap,
+    canManageItem,
   } = useMusic();
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [editingLyrics, setEditingLyrics] = useState(false);
+
+  useEffect(() => {
+    setEditingLyrics(false);
+  }, [currentTrack?.id, nowPlayingTab, nowPlayingOpen]);
 
   useEffect(() => {
     if (!nowPlayingOpen) return;
@@ -54,7 +68,7 @@ export function NowPlayingModal() {
 
   // Subtle real-time Web Audio frequency spectrum visualizer
   useEffect(() => {
-    if (!nowPlayingOpen) return;
+    if (!nowPlayingOpen || nowPlayingTab !== 'artwork') return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -91,13 +105,17 @@ export function NowPlayingModal() {
 
     raf = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(raf);
-  }, [nowPlayingOpen, isPlaying]);
+  }, [nowPlayingOpen, nowPlayingTab, isPlaying]);
 
   if (!nowPlayingOpen || !currentTrack) return null;
 
   const isFav = Boolean(profile?.favoriteTrackIds.includes(currentTrack.id));
   const presetLabel =
     effects.preset !== 'custom' ? AUDIO_PRESETS[effects.preset].label : 'Custom FX';
+  const currentLyrics = lyricsMap[currentTrack.id];
+  const canEditLyrics = currentLyrics
+    ? canManageItem(currentLyrics.ownerId) || canManageItem(currentTrack.ownerId)
+    : canManageItem(currentTrack.ownerId);
 
   return (
     <div
@@ -110,27 +128,39 @@ export function NowPlayingModal() {
       aria-label="Full-screen Now Playing"
     >
       {/* Header */}
-      <div className="flex items-center justify-between max-w-6xl w-full mx-auto">
+      <div className="flex items-center justify-between gap-2 max-w-6xl w-full mx-auto">
         <button
           type="button"
           onClick={() => setNowPlayingOpen(false)}
-          className="inline-flex items-center gap-2 px-3 py-2 rounded-lg text-sm text-[#A1A1AA] hover:text-white hover:bg-white/[0.06] transition-colors"
+          className="inline-flex items-center gap-2 px-3 py-2 rounded-lg text-sm text-[#A1A1AA] hover:text-white hover:bg-white/[0.06] transition-colors shrink-0"
         >
           <ChevronDown className="w-5 h-5" />
-          <span>Back</span>
+          <span className="hidden sm:inline">Back</span>
         </button>
 
-        <div className="text-center">
-          <p className="text-xs text-[#A1A1AA]">Now Playing</p>
+        <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-white/[0.06] border border-white/[0.07]">
           <button
             type="button"
-            onClick={() => {
-              setNowPlayingOpen(false);
-              navigate({ view: 'release', releaseId: currentTrack.releaseId });
-            }}
-            className="text-sm font-medium text-[#F4F3EF] hover:underline"
+            onClick={() => setNowPlayingTab('artwork')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+              nowPlayingTab === 'artwork'
+                ? 'bg-[#F4F3EF] text-[#09090B]'
+                : 'text-[#A1A1AA] hover:text-[#F4F3EF]'
+            }`}
           >
-            {currentTrack.releaseTitle}
+            Artwork
+          </button>
+          <button
+            type="button"
+            onClick={() => setNowPlayingTab('lyrics')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+              nowPlayingTab === 'lyrics'
+                ? 'bg-[#F4F3EF] text-[#09090B]'
+                : 'text-[#A1A1AA] hover:text-[#F4F3EF]'
+            }`}
+          >
+            <FileText className="w-3.5 h-3.5" />
+            <span>Lyrics</span>
           </button>
         </div>
 
@@ -140,7 +170,7 @@ export function NowPlayingModal() {
             setNowPlayingOpen(false);
             setEffectsOpen(true);
           }}
-          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-white/[0.06] text-[#F4F3EF] hover:bg-white/[0.1] transition-colors whitespace-nowrap"
+          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-white/[0.06] text-[#F4F3EF] hover:bg-white/[0.1] transition-colors whitespace-nowrap shrink-0"
         >
           <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--accent)]" />
           <span className="hidden sm:inline">{presetLabel}</span>
@@ -148,6 +178,168 @@ export function NowPlayingModal() {
       </div>
 
       {/* Main Split Stage */}
+      {nowPlayingTab === 'lyrics' ? (
+        <div className="max-w-4xl w-full mx-auto flex-1 flex flex-col justify-between gap-6 my-6 min-h-0">
+          <div className="space-y-4 min-h-0 flex-1 flex flex-col">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-white/[0.08]">
+              <div className="flex items-center gap-3.5 min-w-0">
+                <div className="w-12 h-12 rounded-lg overflow-hidden shrink-0 bg-[#141418] shadow-md">
+                  <MediaImage
+                    src={currentTrack.coverUrl}
+                    alt={currentTrack.title}
+                    accentColor={currentTrack.accentColor}
+                  />
+                </div>
+                <div className="min-w-0">
+                  <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-[#F4F3EF] truncate">
+                    {currentTrack.title}
+                  </h1>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNowPlayingOpen(false);
+                      navigate({ view: 'artist', artistId: currentTrack.artistId });
+                    }}
+                    className="text-xs text-[#A1A1AA] hover:text-[#F4F3EF] truncate block"
+                  >
+                    {currentTrack.artistName}
+                    {currentTrack.releaseTitle ? ` · ${currentTrack.releaseTitle}` : ''}
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {canEditLyrics && !editingLyrics && (
+                  <button
+                    type="button"
+                    onClick={() => setEditingLyrics(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white/[0.07] text-[#F4F3EF] hover:bg-white/[0.12] transition-colors"
+                  >
+                    {currentLyrics ? (
+                      <>
+                        <Pencil className="w-3.5 h-3.5" />
+                        <span>Edit lyrics</span>
+                      </>
+                    ) : (
+                      <>
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Add lyrics</span>
+                      </>
+                    )}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNowPlayingOpen(false);
+                    navigate({
+                      view: 'release',
+                      releaseId: currentTrack.releaseId,
+                      lyricsTrackId: currentTrack.id,
+                    });
+                  }}
+                  className="px-3 py-1.5 rounded-lg text-xs font-medium text-[#A1A1AA] hover:text-[#F4F3EF] hover:bg-white/[0.06] transition-colors"
+                >
+                  Open song page
+                </button>
+              </div>
+            </div>
+
+            {editingLyrics ? (
+              <div className="overflow-y-auto pr-1">
+                <LyricsEditor
+                  track={currentTrack}
+                  initialLyrics={currentLyrics}
+                  onSaved={() => setEditingLyrics(false)}
+                  onCancel={() => setEditingLyrics(false)}
+                  onDeleted={() => setEditingLyrics(false)}
+                />
+              </div>
+            ) : (
+              <LyricsViewer
+                lyrics={currentLyrics}
+                isCurrentTrack
+                currentTime={currentTime}
+                onSeek={seekTo}
+                variant="modal"
+                canEdit={canEditLyrics}
+                onRequestEdit={() => setEditingLyrics(true)}
+              />
+            )}
+          </div>
+
+          {/* Persistent compact seek & transport inside Lyrics view */}
+          <div className="space-y-4 pt-3 border-t border-white/[0.08]">
+            <div className="space-y-1.5">
+              <input
+                type="range"
+                min={0}
+                max={Math.max(1, duration)}
+                step={0.1}
+                value={Math.min(currentTime, Math.max(1, duration))}
+                onChange={(e) => seekTo(Number(e.target.value))}
+                aria-label="Seek track"
+                className="vesper-slider w-full"
+              />
+              <div className="flex justify-between font-mono-tabular text-xs text-[#A1A1AA]">
+                <span>{formatDuration(currentTime)}</span>
+                <span>{formatDuration(duration)}</span>
+              </div>
+            </div>
+            <div className="flex items-center justify-center gap-6">
+              <button
+                type="button"
+                onClick={toggleShuffle}
+                className={`p-2 rounded-full transition-colors ${
+                  shuffle ? 'text-[var(--accent)]' : 'text-[#A1A1AA] hover:text-white'
+                }`}
+                aria-label="Shuffle"
+              >
+                <Shuffle className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => void playPrevious()}
+                className="p-2.5 rounded-full text-[#F4F3EF] hover:bg-white/[0.07] transition-colors"
+                aria-label="Previous track"
+              >
+                <SkipBack className="w-5 h-5 fill-current" />
+              </button>
+              <button
+                type="button"
+                onClick={() => void togglePlayPause()}
+                className="w-13 h-13 rounded-full flex items-center justify-center transition-transform duration-150 hover:scale-105 active:scale-95 shadow-lg"
+                style={{ backgroundColor: 'var(--accent)', color: '#09090B' }}
+                aria-label={isPlaying ? 'Pause' : 'Play'}
+              >
+                {isPlaying ? (
+                  <Pause className="w-6 h-6 fill-current" />
+                ) : (
+                  <Play className="w-6 h-6 fill-current ml-0.5" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => void playNext()}
+                className="p-2.5 rounded-full text-[#F4F3EF] hover:bg-white/[0.07] transition-colors"
+                aria-label="Next track"
+              >
+                <SkipForward className="w-5 h-5 fill-current" />
+              </button>
+              <button
+                type="button"
+                onClick={cycleRepeat}
+                className={`p-2 rounded-full transition-colors ${
+                  repeat !== 'off' ? 'text-[var(--accent)]' : 'text-[#A1A1AA] hover:text-white'
+                }`}
+                aria-label="Repeat"
+              >
+                {repeat === 'one' ? <Repeat1 className="w-4 h-4" /> : <Repeat className="w-4 h-4" />}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : (
       <div className="max-w-5xl w-full mx-auto grid grid-cols-1 lg:grid-cols-2 gap-10 lg:gap-16 items-center my-8">
         <div className="w-full max-w-[440px] mx-auto aspect-square rounded-2xl overflow-hidden shadow-[0_32px_80px_rgba(0,0,0,0.65)] bg-[#141418]">
           <MediaImage
@@ -314,6 +506,7 @@ export function NowPlayingModal() {
           </div>
         </div>
       </div>
+      )}
 
       <div className="h-4" />
     </div>

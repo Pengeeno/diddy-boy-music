@@ -1,23 +1,36 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bookmark,
   Camera,
   Check,
+  Copy,
+  FileText,
   Heart,
   ImagePlus,
   Loader2,
+  Pause,
+  Pencil,
   Play,
+  Plus,
   Shuffle,
   X,
 } from 'lucide-react';
 import { useMusic } from '../context/MusicContext';
 import { describeStorageError, uploadMediaFile } from '../lib/firestoreService';
-import { formatPlays, formatReleaseDate, formatTotalDuration } from '../types/music';
+import { formatDuration, formatPlays, formatReleaseDate, formatTotalDuration } from '../types/music';
+import { LyricsEditor } from '../components/LyricsEditor';
+import { LyricsViewer } from '../components/LyricsViewer';
 import { MediaImage } from '../components/MediaImage';
 import { TrackRow } from '../components/TrackRow';
 
-export function ReleasePage({ releaseId }: { releaseId: string }) {
+export function ReleasePage({
+  releaseId,
+  initialLyricsTrackId,
+}: {
+  releaseId: string;
+  initialLyricsTrackId?: string;
+}) {
   const {
     user,
     canManageItem,
@@ -25,7 +38,15 @@ export function ReleasePage({ releaseId }: { releaseId: string }) {
     tracks,
     artworks,
     profile,
+    currentTrack,
+    isPlaying,
+    currentTime,
+    duration,
+    lyricsMap,
     playRelease,
+    playTrack,
+    togglePlayPause,
+    seekTo,
     toggleFavoriteRelease,
     toggleSavedRelease,
     updateReleaseCover,
@@ -42,13 +63,73 @@ export function ReleasePage({ releaseId }: { releaseId: string }) {
   const [uploadPct, setUploadPct] = useState<number | null>(null);
   const [savingCover, setSavingCover] = useState(false);
   const [coverError, setCoverError] = useState<string | null>(null);
+  const [selectedLyricsTrackId, setSelectedLyricsTrackId] = useState<string>(
+    () => initialLyricsTrackId || '',
+  );
+  const [editingLyrics, setEditingLyrics] = useState(false);
+  const [copiedLyrics, setCopiedLyrics] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const lyricsSectionRef = useRef<HTMLElement | null>(null);
+
+  const releaseTracks = useMemo(
+    () =>
+      release
+        ? tracks
+            .filter((t) => t.releaseId === release.id)
+            .sort((a, b) => a.trackNumber - b.trackNumber)
+        : [],
+    [tracks, release],
+  );
 
   useEffect(() => {
     if (release?.coverUrl) {
       setContextAccent(release.coverUrl, release.accentColor);
     }
   }, [release, setContextAccent]);
+
+  // If navigated directly to a track's lyrics, select and scroll to the section
+  useEffect(() => {
+    if (!initialLyricsTrackId) return;
+    setSelectedLyricsTrackId(initialLyricsTrackId);
+    setEditingLyrics(false);
+    const timer = window.setTimeout(() => {
+      lyricsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [initialLyricsTrackId, releaseId]);
+
+  // Keep lyrics track selection in sync with release tracks & active playback
+  useEffect(() => {
+    if (releaseTracks.length === 0) {
+      setSelectedLyricsTrackId('');
+      return;
+    }
+    if (
+      currentTrack &&
+      currentTrack.releaseId === releaseId &&
+      !editingLyrics &&
+      !initialLyricsTrackId
+    ) {
+      setSelectedLyricsTrackId(currentTrack.id);
+      return;
+    }
+    if (!selectedLyricsTrackId || !releaseTracks.some((t) => t.id === selectedLyricsTrackId)) {
+      const firstWithLyrics = releaseTracks.find((t) => Boolean(lyricsMap[t.id]?.text?.trim()));
+      setSelectedLyricsTrackId(firstWithLyrics?.id || releaseTracks[0].id);
+    }
+  }, [
+    releaseTracks,
+    currentTrack,
+    releaseId,
+    editingLyrics,
+    initialLyricsTrackId,
+    selectedLyricsTrackId,
+    lyricsMap,
+  ]);
+
+  useEffect(() => {
+    setCopiedLyrics(false);
+  }, [selectedLyricsTrackId]);
 
   if (!release) {
     return (
@@ -66,14 +147,42 @@ export function ReleasePage({ releaseId }: { releaseId: string }) {
   }
 
   const canEditCover = Boolean(user && user.emailVerified && canManageItem(release.ownerId));
-  const releaseTracks = tracks
-    .filter((t) => t.releaseId === release.id)
-    .sort((a, b) => a.trackNumber - b.trackNumber);
   const relatedArtwork = artworks.filter((a) => a.releaseId === release.id);
   const totalDur =
     releaseTracks.reduce((acc, t) => acc + (t.duration || 0), 0) || release.totalDuration;
   const isFav = Boolean(profile?.favoriteReleaseIds.includes(release.id));
   const isSaved = Boolean(profile?.savedReleaseIds.includes(release.id));
+
+  const lyricsTrack = releaseTracks.find((t) => t.id === selectedLyricsTrackId) || releaseTracks[0] || null;
+  const activeLyrics = lyricsTrack ? lyricsMap[lyricsTrack.id] : undefined;
+  const isLyricsTrackCurrent = Boolean(lyricsTrack && currentTrack?.id === lyricsTrack.id);
+  const canEditLyrics = lyricsTrack
+    ? activeLyrics
+      ? canManageItem(activeLyrics.ownerId) || canManageItem(lyricsTrack.ownerId)
+      : canManageItem(lyricsTrack.ownerId)
+    : false;
+  const tracksWithLyricsCount = releaseTracks.filter((t) => Boolean(lyricsMap[t.id]?.text?.trim())).length;
+
+  const handleOpenTrackLyrics = (trackId: string) => {
+    setSelectedLyricsTrackId(trackId);
+    setEditingLyrics(false);
+    lyricsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const handleCopyLyrics = async () => {
+    if (!activeLyrics?.text?.trim()) return;
+    const clean = activeLyrics.text
+      .replace(/\[\d{1,2}:\d{2}(?:[.:]\d{1,3})?\]\s*/g, '')
+      .trim();
+    try {
+      await navigator.clipboard.writeText(clean);
+      setCopiedLyrics(true);
+      notify('Lyrics copied', 'success');
+      window.setTimeout(() => setCopiedLyrics(false), 1800);
+    } catch {
+      notify('Could not copy lyrics to clipboard.', 'error');
+    }
+  };
 
   const openCoverModal = () => {
     setCoverUrlInput(release.coverUrl || '');
@@ -304,11 +413,202 @@ export function ReleasePage({ releaseId }: { releaseId: string }) {
                 showCover={false}
                 showPlays
                 queueContext={releaseTracks}
+                onOpenLyrics={(t) => handleOpenTrackLyrics(t.id)}
               />
             ))
           )}
         </div>
       </section>
+
+      {/* Lyrics Section */}
+      {lyricsTrack && (tracksWithLyricsCount > 0 || canEditLyrics) && (
+        <section
+          ref={lyricsSectionRef}
+          id="release-lyrics"
+          className="scroll-mt-24 rounded-2xl bg-[#111115] border border-white/[0.07] p-5 sm:p-7 space-y-5"
+          style={{
+            backgroundImage:
+              'radial-gradient(circle at 92% 10%, rgba(var(--accent-rgb), 0.11), transparent 48%)',
+          }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-white/[0.06]">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <FileText className="w-4 h-4 text-[var(--accent)] shrink-0" />
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="font-display text-xl font-bold text-[#F4F3EF]">Lyrics</h2>
+                  {releaseTracks.length > 1 && (
+                    <span className="text-xs text-[#71717A] truncate">· {lyricsTrack.title}</span>
+                  )}
+                  {activeLyrics?.isSynced && (
+                    <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-[var(--accent-soft)] text-[var(--accent)]">
+                      Synced
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {!isLyricsTrackCurrent && (
+                <button
+                  type="button"
+                  onClick={() => void playTrack(lyricsTrack, releaseTracks)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--accent)] text-[#09090B] hover:brightness-110 transition-all"
+                >
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                  <span>Play</span>
+                </button>
+              )}
+              {isLyricsTrackCurrent && (
+                <button
+                  type="button"
+                  onClick={() => void togglePlayPause()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--accent)] text-[#09090B] hover:brightness-110 transition-all"
+                >
+                  {isPlaying ? (
+                    <>
+                      <Pause className="w-3.5 h-3.5 fill-current" />
+                      <span>Pause</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                      <span>Play</span>
+                    </>
+                  )}
+                </button>
+              )}
+
+              {activeLyrics?.text?.trim() && !editingLyrics && (
+                <button
+                  type="button"
+                  onClick={() => void handleCopyLyrics()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white/[0.06] text-[#F4F3EF] hover:bg-white/[0.1] transition-colors"
+                >
+                  {copiedLyrics ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Copy</span>
+                    </>
+                  )}
+                </button>
+              )}
+
+              {canEditLyrics && !editingLyrics && (
+                <button
+                  type="button"
+                  onClick={() => setEditingLyrics(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white/[0.06] text-[#F4F3EF] hover:bg-white/[0.1] transition-colors"
+                >
+                  {activeLyrics ? (
+                    <>
+                      <Pencil className="w-3.5 h-3.5" />
+                      <span>Edit</span>
+                    </>
+                  ) : (
+                    <>
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add lyrics</span>
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {releaseTracks.length > 1 && (
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+              {releaseTracks.map((t, idx) => {
+                const selected = t.id === lyricsTrack.id;
+                const lyr = lyricsMap[t.id];
+                const hasLyr = Boolean(lyr?.text?.trim());
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedLyricsTrackId(t.id);
+                      setEditingLyrics(false);
+                    }}
+                    className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 border ${
+                      selected
+                        ? 'bg-[#F4F3EF] text-[#09090B] border-transparent'
+                        : 'bg-[#09090B]/60 text-[#A1A1AA] border-white/[0.06] hover:text-[#F4F3EF] hover:border-white/[0.15]'
+                    }`}
+                  >
+                    <span className="font-mono-tabular text-[11px] opacity-65">{idx + 1}</span>
+                    <span className="max-w-[160px] truncate">{t.title}</span>
+                    {hasLyr && (
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                          selected
+                            ? 'bg-[#09090B]'
+                            : lyr?.isSynced
+                              ? 'bg-[var(--accent)]'
+                              : 'bg-[#A1A1AA]'
+                        }`}
+                        title={lyr?.isSynced ? 'Synced lyrics' : 'Plain lyrics'}
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {isLyricsTrackCurrent && (
+            <div className="flex items-center gap-3 px-3.5 py-2.5 rounded-xl bg-[#09090B]/70 border border-white/[0.06]">
+              <span className="font-mono-tabular text-[11px] text-[#A1A1AA] w-9 text-right">
+                {formatDuration(currentTime)}
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={Math.max(1, duration)}
+                step={0.1}
+                value={Math.min(currentTime, Math.max(1, duration))}
+                onChange={(e) => seekTo(Number(e.target.value))}
+                aria-label="Seek track"
+                className="vesper-slider flex-1"
+              />
+              <span className="font-mono-tabular text-[11px] text-[#71717A] w-9">
+                {formatDuration(duration)}
+              </span>
+            </div>
+          )}
+
+          {editingLyrics ? (
+            <LyricsEditor
+              track={lyricsTrack}
+              initialLyrics={activeLyrics}
+              onSaved={() => setEditingLyrics(false)}
+              onCancel={() => setEditingLyrics(false)}
+              onDeleted={() => setEditingLyrics(false)}
+            />
+          ) : (
+            <LyricsViewer
+              lyrics={activeLyrics}
+              isCurrentTrack={isLyricsTrackCurrent}
+              currentTime={currentTime}
+              onSeek={async (sec) => {
+                if (!isLyricsTrackCurrent) {
+                  await playTrack(lyricsTrack, releaseTracks);
+                }
+                seekTo(sec);
+              }}
+              variant="page"
+              canEdit={canEditLyrics}
+              onRequestEdit={() => setEditingLyrics(true)}
+            />
+          )}
+        </section>
+      )}
 
       {/* Credits */}
       {release.credits && (

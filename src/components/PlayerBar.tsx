@@ -1,4 +1,5 @@
 import {
+  FileText,
   Heart,
   ListMusic,
   Maximize2,
@@ -40,15 +41,18 @@ export function PlayerBar() {
     toggleShuffle,
     cycleRepeat,
     setNowPlayingOpen,
+    openNowPlayingLyrics,
     setQueueOpen,
     setEffectsOpen,
     toggleFavoriteTrack,
+    lyricsMap,
     navigate,
   } = useMusic();
 
   if (!currentTrack) return null;
 
   const isFav = Boolean(profile?.favoriteTrackIds.includes(currentTrack.id));
+  const hasLyrics = Boolean(lyricsMap[currentTrack.id]?.text?.trim());
   const fxActive =
     effects.enabled &&
     (effects.speed !== 1 ||
@@ -238,8 +242,22 @@ export function PlayerBar() {
           </div>
         </div>
 
-        {/* Right: Effects, Queue, Volume, Expand */}
+        {/* Right: Lyrics, Effects, Queue, Volume, Expand */}
         <div className="hidden lg:flex items-center justify-end gap-1.5">
+          <button
+            type="button"
+            onClick={openNowPlayingLyrics}
+            className={`p-2 rounded-lg transition-colors ${
+              hasLyrics
+                ? 'text-[var(--accent)] hover:bg-[var(--accent-soft)]'
+                : 'text-[#A1A1AA] hover:text-[#F4F3EF] hover:bg-white/[0.05]'
+            }`}
+            title={hasLyrics ? 'View lyrics' : 'Add or view lyrics'}
+            aria-label="Open lyrics"
+          >
+            <FileText className="w-4 h-4" />
+          </button>
+
           <button
             type="button"
             onClick={() => {

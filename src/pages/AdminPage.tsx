@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   Check,
+  FileText,
   GripVertical,
   ImagePlus,
   LogIn,
@@ -82,6 +83,8 @@ export function AdminPage() {
     restoreTrashItem,
     permanentlyDeleteTrashItem,
     emptyTrash,
+    lyricsMap,
+    navigate,
     notify,
   } = useMusic();
 
@@ -1033,6 +1036,25 @@ export function AdminPage() {
                           <span className="font-mono-tabular text-xs text-[#A1A1AA]">
                             {formatDuration(t.duration)}
                           </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              navigate({
+                                view: 'release',
+                                releaseId: t.releaseId,
+                                lyricsTrackId: t.id,
+                              })
+                            }
+                            className={`p-1.5 rounded transition-colors ${
+                              lyricsMap[t.id]?.text?.trim()
+                                ? 'text-[var(--accent)] hover:bg-[var(--accent-soft)]'
+                                : 'text-[#A1A1AA] hover:text-white'
+                            }`}
+                            title={lyricsMap[t.id]?.text?.trim() ? 'Edit lyrics' : 'Add lyrics'}
+                            aria-label={`Lyrics for ${t.title}`}
+                          >
+                            <FileText className="w-3.5 h-3.5" />
+                          </button>
                           <button
                             type="button"
                             onClick={() => {

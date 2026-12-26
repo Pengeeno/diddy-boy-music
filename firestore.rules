@@ -254,6 +254,22 @@ service cloud.firestore {
         data.deletedAt is timestamp;
     }
 
+    function isValidTrackLyrics(data) {
+      return data.keys().hasAll([
+          'id', 'trackId', 'ownerId', 'text', 'isSynced', 'source', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'trackId', 'ownerId', 'text', 'isSynced', 'source', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.trackId) &&
+        data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+        isValidOptionalString(data, 'text', 20000) &&
+        data.isSynced is bool &&
+        isValidOptionalString(data, 'source', 200) &&
+        data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     // Admins registry (read-only for self/admin, no client writes)
@@ -330,6 +346,23 @@ service cloud.firestore {
           incoming().playCount == existing().playCount + 1 &&
           incoming().updatedAt == request.time)
       );
+      allow delete: if (isAdmin() || isDocOwner()) && isValidId(trackId);
+    }
+
+    // Track Lyrics (publicly readable; writable by verified owner or admin)
+    match /lyrics/{trackId} {
+      allow get: if isValidId(trackId);
+      allow list: if true;
+      allow create: if isVerified() && isValidId(trackId) && isValidTrackLyrics(incoming()) &&
+        incoming().id == trackId &&
+        incoming().trackId == trackId &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow update: if (isAdmin() || isDocOwner()) && isValidId(trackId) && isValidTrackLyrics(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().trackId == existing().trackId &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().updatedAt == request.time;
       allow delete: if (isAdmin() || isDocOwner()) && isValidId(trackId);
     }
 

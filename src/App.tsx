@@ -32,7 +32,7 @@ function AppShell() {
       case 'artist':
         return <ArtistPage artistId={route.artistId} />;
       case 'release':
-        return <ReleasePage releaseId={route.releaseId} />;
+        return <ReleasePage releaseId={route.releaseId} initialLyricsTrackId={route.lyricsTrackId} />;
       case 'artwork':
         return <ArtworkPage />;
       case 'playlists':

@@ -27,8 +27,10 @@ import {
   deletePlaylistDoc,
   deleteReleaseWithTracks,
   deleteTrackDoc,
+  deleteTrackLyricsDoc,
   deleteTrashItemDoc,
   ensureUserProfile,
+  fetchAllLyrics,
   fetchCatalogData,
   fetchTrashItems,
   fetchUserHistory,
@@ -40,10 +42,12 @@ import {
   savePlaylistDoc,
   saveReleaseDoc,
   saveTrackDoc,
+  saveTrackLyricsDoc,
   saveTrashItemDoc,
   updateReleaseCoverWithTracks,
   updateUserLibraryLists,
 } from '../lib/firestoreService';
+import { parseLyrics } from '../lib/lyricsParser';
 import type {
   AppRoute,
   Artist,
@@ -55,6 +59,7 @@ import type {
   Release,
   RepeatMode,
   Track,
+  TrackLyrics,
   TrashItem,
   UserProfile,
 } from '../types/music';
@@ -117,6 +122,12 @@ interface MusicContextValue {
   upsertArtwork: (artwork: Artwork, isNew: boolean) => Promise<void>;
   removeArtwork: (artworkId: string, opts?: { skipTrash?: boolean }) => Promise<void>;
 
+  // Lyrics
+  lyricsMap: Record<string, TrackLyrics>;
+  lyricsLoaded: boolean;
+  saveLyrics: (trackId: string, text: string, source?: string) => Promise<void>;
+  removeLyrics: (trackId: string) => Promise<void>;
+
   // Recently Deleted / Trash Recovery
   trashItems: TrashItem[];
   trashLoading: boolean;
@@ -149,9 +160,12 @@ interface MusicContextValue {
   shuffle: boolean;
   repeat: RepeatMode;
   nowPlayingOpen: boolean;
+  nowPlayingTab: 'artwork' | 'lyrics';
   queueOpen: boolean;
   effectsOpen: boolean;
   setNowPlayingOpen: (open: boolean) => void;
+  setNowPlayingTab: (tab: 'artwork' | 'lyrics') => void;
+  openNowPlayingLyrics: () => void;
   setQueueOpen: (open: boolean) => void;
   setEffectsOpen: (open: boolean) => void;
 
@@ -221,6 +235,8 @@ export function MusicProvider({ children }: { children: ReactNode }) {
   const [cloudReleases, setCloudReleases] = useState<Release[]>([]);
   const [cloudTracks, setCloudTracks] = useState<Track[]>([]);
   const [cloudArtworks, setCloudArtworks] = useState<Artwork[]>([]);
+  const [lyricsMap, setLyricsMap] = useState<Record<string, TrackLyrics>>({});
+  const [lyricsLoaded, setLyricsLoaded] = useState(false);
   const [trashItems, setTrashItems] = useState<TrashItem[]>([]);
   const [trashLoading, setTrashLoading] = useState(false);
   const [catalogLoading, setCatalogLoading] = useState(true);
@@ -246,6 +262,7 @@ export function MusicProvider({ children }: { children: ReactNode }) {
   const [shuffle, setShuffle] = useState(false);
   const [repeat, setRepeat] = useState<RepeatMode>('off');
   const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
+  const [nowPlayingTab, setNowPlayingTab] = useState<'artwork' | 'lyrics'>('artwork');
   const [queueOpen, setQueueOpen] = useState(false);
   const [effectsOpen, setEffectsOpen] = useState(false);
 
@@ -347,6 +364,29 @@ export function MusicProvider({ children }: { children: ReactNode }) {
     if (!authReady) return;
     void refreshCatalog();
   }, [authReady, refreshCatalog]);
+
+  useEffect(() => {
+    if (!authReady) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const list = await fetchAllLyrics();
+        if (cancelled) return;
+        const next: Record<string, TrackLyrics> = {};
+        for (const item of list) {
+          next[item.trackId] = item;
+        }
+        setLyricsMap(next);
+      } catch (err) {
+        console.warn('Could not load lyrics:', err);
+      } finally {
+        if (!cancelled) setLyricsLoaded(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady]);
 
   useEffect(() => {
     if (!authReady) return;
@@ -1495,6 +1535,59 @@ export function MusicProvider({ children }: { children: ReactNode }) {
     [user, artworks, refreshCatalog, notify, restoreTrashItem],
   );
 
+  const openNowPlayingLyrics = useCallback(() => {
+    setQueueOpen(false);
+    setEffectsOpen(false);
+    setNowPlayingTab('lyrics');
+    setNowPlayingOpen(true);
+  }, []);
+
+  const removeLyrics = useCallback(
+    async (trackId: string) => {
+      if (!user || !user.emailVerified) {
+        throw new Error('Sign in and verify your email to delete lyrics.');
+      }
+      await deleteTrackLyricsDoc(trackId);
+      setLyricsMap((prev) => {
+        const next = { ...prev };
+        delete next[trackId];
+        return next;
+      });
+      notify('Lyrics removed', 'info');
+    },
+    [user, notify],
+  );
+
+  const saveLyrics = useCallback(
+    async (trackId: string, text: string, source = '') => {
+      if (!user || !user.emailVerified) {
+        throw new Error('Sign in and verify your email to save lyrics.');
+      }
+      const trimmed = text.trim();
+      const existing = lyricsMap[trackId];
+      if (!trimmed) {
+        if (existing) {
+          await removeLyrics(trackId);
+        }
+        return;
+      }
+      const parsed = parseLyrics(text);
+      const docItem: TrackLyrics = {
+        id: trackId,
+        trackId,
+        ownerId: existing?.ownerId || user.uid,
+        text: text.replace(/\r\n/g, '\n').replace(/\r/g, '\n'),
+        isSynced: parsed.isSynced,
+        source: source.trim().slice(0, 200),
+        updatedAt: new Date().toISOString(),
+      };
+      await saveTrackLyricsDoc(docItem, docItem.ownerId, !existing);
+      setLyricsMap((prev) => ({ ...prev, [trackId]: docItem }));
+      notify(parsed.isSynced ? 'Synced lyrics saved' : 'Lyrics saved', 'success');
+    },
+    [user, lyricsMap, removeLyrics, notify],
+  );
+
   const value: MusicContextValue = {
     route,
     navigate,
@@ -1531,6 +1624,10 @@ export function MusicProvider({ children }: { children: ReactNode }) {
     reorderReleaseTracks,
     upsertArtwork,
     removeArtwork,
+    lyricsMap,
+    lyricsLoaded,
+    saveLyrics,
+    removeLyrics,
     trashItems,
     trashLoading,
     restoreTrashItem,
@@ -1558,9 +1655,12 @@ export function MusicProvider({ children }: { children: ReactNode }) {
     shuffle,
     repeat,
     nowPlayingOpen,
+    nowPlayingTab,
     queueOpen,
     effectsOpen,
     setNowPlayingOpen,
+    setNowPlayingTab,
+    openNowPlayingLyrics,
     setQueueOpen,
     setEffectsOpen,
     playTrack,

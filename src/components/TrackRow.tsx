@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Heart, ListPlus, MoreHorizontal, Pause, Play, Plus, Trash2 } from 'lucide-react';
+import { FileText, Heart, ListPlus, MoreHorizontal, Pause, Play, Plus, Trash2 } from 'lucide-react';
 import { useMusic } from '../context/MusicContext';
 import type { Track } from '../types/music';
 import { formatDuration, formatPlays } from '../types/music';
@@ -13,6 +13,7 @@ interface TrackRowProps {
   showPlays?: boolean;
   showAlbum?: boolean;
   playlistId?: string;
+  onOpenLyrics?: (track: Track) => void;
 }
 
 export function TrackRow({
@@ -23,6 +24,7 @@ export function TrackRow({
   showPlays = false,
   showAlbum = false,
   playlistId,
+  onOpenLyrics,
 }: TrackRowProps) {
   const {
     currentTrack,
@@ -35,6 +37,7 @@ export function TrackRow({
     addTrackToPlaylist,
     removeTrackFromPlaylist,
     addToQueueNext,
+    lyricsMap,
     navigate,
   } = useMusic();
 
@@ -43,6 +46,7 @@ export function TrackRow({
   const isCurrent = currentTrack?.id === track.id;
   const isPlayingThis = isCurrent && isPlaying;
   const isFav = Boolean(profile?.favoriteTrackIds.includes(track.id));
+  const hasLyrics = Boolean(lyricsMap[track.id]?.text?.trim());
 
   const handlePlayClick = () => {
     if (isCurrent) {
@@ -177,6 +181,23 @@ export function TrackRow({
               >
                 <Heart className="w-3.5 h-3.5 text-[#A1A1AA]" fill={isFav ? 'currentColor' : 'none'} />
                 <span>{isFav ? 'Remove favourite' : 'Add to favourites'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (onOpenLyrics) {
+                    onOpenLyrics(track);
+                  } else {
+                    navigate({ view: 'release', releaseId: track.releaseId, lyricsTrackId: track.id });
+                  }
+                  setMenuOpen(false);
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-[#F4F3EF] hover:bg-white/[0.07] text-left"
+              >
+                <FileText
+                  className={`w-3.5 h-3.5 ${hasLyrics ? 'text-[var(--accent)]' : 'text-[#A1A1AA]'}`}
+                />
+                <span>{hasLyrics ? 'View lyrics' : 'Add lyrics'}</span>
               </button>
 
               {playlistId && (

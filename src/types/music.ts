@@ -139,6 +139,16 @@ export interface TrashItem {
   deletedAt: string | unknown;
 }
 
+export interface TrackLyrics {
+  id: string;
+  trackId: string;
+  ownerId: string;
+  text: string;
+  isSynced: boolean;
+  source: string;
+  updatedAt?: string | unknown;
+}
+
 export type AudioPresetId =
   | 'original'
   | 'sped-up'
@@ -166,7 +176,7 @@ export type AppRoute =
   | { view: 'music' }
   | { view: 'library' }
   | { view: 'artist'; artistId: string }
-  | { view: 'release'; releaseId: string }
+  | { view: 'release'; releaseId: string; lyricsTrackId?: string }
   | { view: 'artwork' }
   | { view: 'playlists'; playlistId?: string }
   | { view: 'admin' };

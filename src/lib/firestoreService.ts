@@ -29,6 +29,7 @@ import type {
   Playlist,
   Release,
   Track,
+  TrackLyrics,
   TrashItem,
   UserProfile,
 } from '../types/music';
@@ -543,6 +544,54 @@ export async function deleteTrackDoc(trackId: string): Promise<void> {
     await deleteDoc(doc(db, 'tracks', id));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `tracks/${id}`);
+  }
+}
+
+// --- CRUD: Track Lyrics ---
+export async function fetchAllLyrics(): Promise<TrackLyrics[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'lyrics'), limit(300)));
+    return snap.docs.map((d) => mapDoc<TrackLyrics>(d.id, d.data()));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'lyrics');
+  }
+}
+
+export async function saveTrackLyricsDoc(
+  lyrics: TrackLyrics,
+  ownerId: string,
+  isNew: boolean,
+): Promise<void> {
+  const id = cleanId(lyrics.trackId);
+  const path = `lyrics/${id}`;
+  const common = {
+    text: clip(lyrics.text, 20000),
+    isSynced: Boolean(lyrics.isSynced),
+    source: clip(lyrics.source, 200),
+    updatedAt: serverTimestamp(),
+  };
+  try {
+    if (isNew) {
+      await setDoc(doc(db, 'lyrics', id), {
+        id,
+        trackId: id,
+        ownerId: clip(ownerId, 128),
+        ...common,
+      });
+    } else {
+      await updateDoc(doc(db, 'lyrics', id), common);
+    }
+  } catch (err) {
+    handleFirestoreError(err, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteTrackLyricsDoc(trackId: string): Promise<void> {
+  const id = cleanId(trackId);
+  try {
+    await deleteDoc(doc(db, 'lyrics', id));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `lyrics/${id}`);
   }
 }
 
