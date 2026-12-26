@@ -4,6 +4,7 @@ import {
   Bookmark,
   Camera,
   Check,
+  ChevronDown,
   Copy,
   FileText,
   Heart,
@@ -66,6 +67,7 @@ export function ReleasePage({
   const [selectedLyricsTrackId, setSelectedLyricsTrackId] = useState<string>(
     () => initialLyricsTrackId || '',
   );
+  const [lyricsOpen, setLyricsOpen] = useState<boolean>(() => Boolean(initialLyricsTrackId));
   const [editingLyrics, setEditingLyrics] = useState(false);
   const [copiedLyrics, setCopiedLyrics] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -87,10 +89,11 @@ export function ReleasePage({
     }
   }, [release, setContextAccent]);
 
-  // If navigated directly to a track's lyrics, select and scroll to the section
+  // If navigated directly to a track's lyrics, select, expand, and scroll to the section
   useEffect(() => {
     if (!initialLyricsTrackId) return;
     setSelectedLyricsTrackId(initialLyricsTrackId);
+    setLyricsOpen(true);
     setEditingLyrics(false);
     const timer = window.setTimeout(() => {
       lyricsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -165,8 +168,11 @@ export function ReleasePage({
 
   const handleOpenTrackLyrics = (trackId: string) => {
     setSelectedLyricsTrackId(trackId);
+    setLyricsOpen(true);
     setEditingLyrics(false);
-    lyricsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    window.setTimeout(() => {
+      lyricsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
   };
 
   const handleCopyLyrics = async () => {
@@ -420,192 +426,234 @@ export function ReleasePage({
         </div>
       </section>
 
-      {/* Lyrics Section */}
+      {/* Lyrics Dropdown */}
       {lyricsTrack && (tracksWithLyricsCount > 0 || canEditLyrics) && (
         <section
           ref={lyricsSectionRef}
           id="release-lyrics"
-          className="scroll-mt-24 rounded-2xl bg-[#111115] border border-white/[0.07] p-5 sm:p-7 space-y-5"
-          style={{
-            backgroundImage:
-              'radial-gradient(circle at 92% 10%, rgba(var(--accent-rgb), 0.11), transparent 48%)',
-          }}
+          className={`scroll-mt-24 rounded-xl border transition-colors ${
+            lyricsOpen
+              ? 'bg-[#111115] border-white/[0.08]'
+              : 'bg-white/[0.02] border-white/[0.06] hover:bg-white/[0.04] hover:border-white/[0.12]'
+          }`}
+          style={
+            lyricsOpen
+              ? {
+                  backgroundImage:
+                    'radial-gradient(circle at 92% 10%, rgba(var(--accent-rgb), 0.1), transparent 48%)',
+                }
+              : undefined
+          }
         >
-          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-white/[0.06]">
+          <button
+            type="button"
+            onClick={() => setLyricsOpen((prev) => !prev)}
+            aria-expanded={lyricsOpen}
+            aria-controls="release-lyrics-panel"
+            className="w-full flex items-center justify-between gap-3 px-4 sm:px-5 py-3.5 text-left rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+          >
             <div className="flex items-center gap-2.5 min-w-0">
-              <FileText className="w-4 h-4 text-[var(--accent)] shrink-0" />
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="font-display text-xl font-bold text-[#F4F3EF]">Lyrics</h2>
-                  {releaseTracks.length > 1 && (
-                    <span className="text-xs text-[#71717A] truncate">· {lyricsTrack.title}</span>
+              <FileText
+                className={`w-4 h-4 shrink-0 ${
+                  tracksWithLyricsCount > 0 ? 'text-[var(--accent)]' : 'text-[#71717A]'
+                }`}
+              />
+              <span className="font-display text-base font-semibold text-[#F4F3EF]">Lyrics</span>
+              {releaseTracks.length > 1 ? (
+                <span className="text-xs text-[#71717A] truncate">
+                  · {lyricsOpen ? lyricsTrack.title : `${tracksWithLyricsCount} of ${releaseTracks.length} songs`}
+                </span>
+              ) : !activeLyrics?.text?.trim() ? (
+                <span className="text-xs text-[#71717A]">· Add lyrics</span>
+              ) : null}
+              {activeLyrics?.isSynced && lyricsOpen && (
+                <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-[var(--accent-soft)] text-[var(--accent)] shrink-0">
+                  Synced
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="text-xs text-[#71717A] hidden sm:inline">
+                {lyricsOpen ? 'Hide' : tracksWithLyricsCount > 0 ? 'Show' : 'Add'}
+              </span>
+              <ChevronDown
+                className={`w-4 h-4 text-[#A1A1AA] transition-transform duration-200 ${
+                  lyricsOpen ? 'rotate-180 text-[#F4F3EF]' : ''
+                }`}
+              />
+            </div>
+          </button>
+
+          {lyricsOpen && (
+            <div
+              id="release-lyrics-panel"
+              className="px-4 sm:px-6 pb-5 sm:pb-6 pt-4 border-t border-white/[0.06] space-y-5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                {releaseTracks.length > 1 ? (
+                  <div className="flex items-center gap-1.5 overflow-x-auto pb-1 max-w-full">
+                    {releaseTracks.map((t, idx) => {
+                      const selected = t.id === lyricsTrack.id;
+                      const lyr = lyricsMap[t.id];
+                      const hasLyr = Boolean(lyr?.text?.trim());
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedLyricsTrackId(t.id);
+                            setEditingLyrics(false);
+                          }}
+                          className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 border ${
+                            selected
+                              ? 'bg-[#F4F3EF] text-[#09090B] border-transparent'
+                              : 'bg-[#09090B]/60 text-[#A1A1AA] border-white/[0.06] hover:text-[#F4F3EF] hover:border-white/[0.15]'
+                          }`}
+                        >
+                          <span className="font-mono-tabular text-[11px] opacity-65">{idx + 1}</span>
+                          <span className="max-w-[160px] truncate">{t.title}</span>
+                          {hasLyr && (
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                selected
+                                  ? 'bg-[#09090B]'
+                                  : lyr?.isSynced
+                                    ? 'bg-[var(--accent)]'
+                                    : 'bg-[#A1A1AA]'
+                              }`}
+                              title={lyr?.isSynced ? 'Synced lyrics' : 'Plain lyrics'}
+                            />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="text-xs text-[#71717A]">
+                    {activeLyrics?.isSynced ? 'Synced · Click any line to jump' : lyricsTrack.title}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2 ml-auto">
+                  {!isLyricsTrackCurrent && (
+                    <button
+                      type="button"
+                      onClick={() => void playTrack(lyricsTrack, releaseTracks)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--accent)] text-[#09090B] hover:brightness-110 transition-all"
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                      <span>Play</span>
+                    </button>
                   )}
-                  {activeLyrics?.isSynced && (
-                    <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-[var(--accent-soft)] text-[var(--accent)]">
-                      Synced
-                    </span>
+                  {isLyricsTrackCurrent && (
+                    <button
+                      type="button"
+                      onClick={() => void togglePlayPause()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--accent)] text-[#09090B] hover:brightness-110 transition-all"
+                    >
+                      {isPlaying ? (
+                        <>
+                          <Pause className="w-3.5 h-3.5 fill-current" />
+                          <span>Pause</span>
+                        </>
+                      ) : (
+                        <>
+                          <Play className="w-3.5 h-3.5 fill-current" />
+                          <span>Play</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+
+                  {activeLyrics?.text?.trim() && !editingLyrics && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyLyrics()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white/[0.06] text-[#F4F3EF] hover:bg-white/[0.1] transition-colors"
+                    >
+                      {copiedLyrics ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-emerald-400" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>Copy</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+
+                  {canEditLyrics && !editingLyrics && (
+                    <button
+                      type="button"
+                      onClick={() => setEditingLyrics(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white/[0.06] text-[#F4F3EF] hover:bg-white/[0.1] transition-colors"
+                    >
+                      {activeLyrics ? (
+                        <>
+                          <Pencil className="w-3.5 h-3.5" />
+                          <span>Edit</span>
+                        </>
+                      ) : (
+                        <>
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Add lyrics</span>
+                        </>
+                      )}
+                    </button>
                   )}
                 </div>
               </div>
-            </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              {!isLyricsTrackCurrent && (
-                <button
-                  type="button"
-                  onClick={() => void playTrack(lyricsTrack, releaseTracks)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--accent)] text-[#09090B] hover:brightness-110 transition-all"
-                >
-                  <Play className="w-3.5 h-3.5 fill-current" />
-                  <span>Play</span>
-                </button>
-              )}
               {isLyricsTrackCurrent && (
-                <button
-                  type="button"
-                  onClick={() => void togglePlayPause()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--accent)] text-[#09090B] hover:brightness-110 transition-all"
-                >
-                  {isPlaying ? (
-                    <>
-                      <Pause className="w-3.5 h-3.5 fill-current" />
-                      <span>Pause</span>
-                    </>
-                  ) : (
-                    <>
-                      <Play className="w-3.5 h-3.5 fill-current" />
-                      <span>Play</span>
-                    </>
-                  )}
-                </button>
+                <div className="flex items-center gap-3 px-3.5 py-2.5 rounded-xl bg-[#09090B]/70 border border-white/[0.06]">
+                  <span className="font-mono-tabular text-[11px] text-[#A1A1AA] w-9 text-right">
+                    {formatDuration(currentTime)}
+                  </span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={Math.max(1, duration)}
+                    step={0.1}
+                    value={Math.min(currentTime, Math.max(1, duration))}
+                    onChange={(e) => seekTo(Number(e.target.value))}
+                    aria-label="Seek track"
+                    className="vesper-slider flex-1"
+                  />
+                  <span className="font-mono-tabular text-[11px] text-[#71717A] w-9">
+                    {formatDuration(duration)}
+                  </span>
+                </div>
               )}
 
-              {activeLyrics?.text?.trim() && !editingLyrics && (
-                <button
-                  type="button"
-                  onClick={() => void handleCopyLyrics()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white/[0.06] text-[#F4F3EF] hover:bg-white/[0.1] transition-colors"
-                >
-                  {copiedLyrics ? (
-                    <>
-                      <Check className="w-3.5 h-3.5 text-emerald-400" />
-                      <span>Copied</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5" />
-                      <span>Copy</span>
-                    </>
-                  )}
-                </button>
-              )}
-
-              {canEditLyrics && !editingLyrics && (
-                <button
-                  type="button"
-                  onClick={() => setEditingLyrics(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white/[0.06] text-[#F4F3EF] hover:bg-white/[0.1] transition-colors"
-                >
-                  {activeLyrics ? (
-                    <>
-                      <Pencil className="w-3.5 h-3.5" />
-                      <span>Edit</span>
-                    </>
-                  ) : (
-                    <>
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>Add lyrics</span>
-                    </>
-                  )}
-                </button>
+              {editingLyrics ? (
+                <LyricsEditor
+                  track={lyricsTrack}
+                  initialLyrics={activeLyrics}
+                  onSaved={() => setEditingLyrics(false)}
+                  onCancel={() => setEditingLyrics(false)}
+                  onDeleted={() => setEditingLyrics(false)}
+                />
+              ) : (
+                <LyricsViewer
+                  lyrics={activeLyrics}
+                  isCurrentTrack={isLyricsTrackCurrent}
+                  currentTime={currentTime}
+                  onSeek={async (sec) => {
+                    if (!isLyricsTrackCurrent) {
+                      await playTrack(lyricsTrack, releaseTracks);
+                    }
+                    seekTo(sec);
+                  }}
+                  variant="page"
+                  canEdit={canEditLyrics}
+                  onRequestEdit={() => setEditingLyrics(true)}
+                />
               )}
             </div>
-          </div>
-
-          {releaseTracks.length > 1 && (
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-              {releaseTracks.map((t, idx) => {
-                const selected = t.id === lyricsTrack.id;
-                const lyr = lyricsMap[t.id];
-                const hasLyr = Boolean(lyr?.text?.trim());
-                return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() => {
-                      setSelectedLyricsTrackId(t.id);
-                      setEditingLyrics(false);
-                    }}
-                    className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 border ${
-                      selected
-                        ? 'bg-[#F4F3EF] text-[#09090B] border-transparent'
-                        : 'bg-[#09090B]/60 text-[#A1A1AA] border-white/[0.06] hover:text-[#F4F3EF] hover:border-white/[0.15]'
-                    }`}
-                  >
-                    <span className="font-mono-tabular text-[11px] opacity-65">{idx + 1}</span>
-                    <span className="max-w-[160px] truncate">{t.title}</span>
-                    {hasLyr && (
-                      <span
-                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                          selected
-                            ? 'bg-[#09090B]'
-                            : lyr?.isSynced
-                              ? 'bg-[var(--accent)]'
-                              : 'bg-[#A1A1AA]'
-                        }`}
-                        title={lyr?.isSynced ? 'Synced lyrics' : 'Plain lyrics'}
-                      />
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {isLyricsTrackCurrent && (
-            <div className="flex items-center gap-3 px-3.5 py-2.5 rounded-xl bg-[#09090B]/70 border border-white/[0.06]">
-              <span className="font-mono-tabular text-[11px] text-[#A1A1AA] w-9 text-right">
-                {formatDuration(currentTime)}
-              </span>
-              <input
-                type="range"
-                min={0}
-                max={Math.max(1, duration)}
-                step={0.1}
-                value={Math.min(currentTime, Math.max(1, duration))}
-                onChange={(e) => seekTo(Number(e.target.value))}
-                aria-label="Seek track"
-                className="vesper-slider flex-1"
-              />
-              <span className="font-mono-tabular text-[11px] text-[#71717A] w-9">
-                {formatDuration(duration)}
-              </span>
-            </div>
-          )}
-
-          {editingLyrics ? (
-            <LyricsEditor
-              track={lyricsTrack}
-              initialLyrics={activeLyrics}
-              onSaved={() => setEditingLyrics(false)}
-              onCancel={() => setEditingLyrics(false)}
-              onDeleted={() => setEditingLyrics(false)}
-            />
-          ) : (
-            <LyricsViewer
-              lyrics={activeLyrics}
-              isCurrentTrack={isLyricsTrackCurrent}
-              currentTime={currentTime}
-              onSeek={async (sec) => {
-                if (!isLyricsTrackCurrent) {
-                  await playTrack(lyricsTrack, releaseTracks);
-                }
-                seekTo(sec);
-              }}
-              variant="page"
-              canEdit={canEditLyrics}
-              onRequestEdit={() => setEditingLyrics(true)}
-            />
           )}
         </section>
       )}
